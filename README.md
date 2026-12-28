@@ -77,12 +77,28 @@ nano .env
 **Minimum required to start:**
 ```env
 BOT_TOKEN=your_telegram_bot_token
+BOT_USERNAME=your_bot_username
 ADMIN_IDS=your_telegram_user_id
+FLASK_SECRET_KEY=your_random_session_secret
 ENCRYPTION_KEY=your_generated_fernet_key
 DATABASE_URL=postgresql://user:pass@host:5432/duysbot
 
 BOT_WEBHOOK_URL=https://yourdomain.com
 ```
+
+### Web admin dashboard
+
+The protected admin dashboard is available at `https://yourdomain.com/admin`.
+It uses the Telegram Login Widget and only admits Telegram IDs listed in
+`ADMIN_IDS`. Set `BOT_USERNAME` (without `@`) and a persistent, randomly
+generated `FLASK_SECRET_KEY` (at least 32 characters). In @BotFather, use
+`/setdomain` for the bot and register the exact HTTPS domain serving the site.
+The dashboard fails closed when any of these settings is missing.
+
+The dashboard can pause new live trades independently of open positions.
+Platform-wide position closure is a separate, explicit high-impact action and
+requires typing `CLOSE ALL`. All admin actions are recorded in the audit log;
+exchange credentials are not displayed in the dashboard.
 
 ### 4. Configure crypto wallets
 

@@ -44,6 +44,7 @@ def test_global_kill_switch_blocks_live_trade(monkeypatch):
 
 def test_per_user_kill_switch_blocks_live_trade(monkeypatch):
     monkeypatch.setattr(trading_safety, "GLOBAL_TRADING_ENABLED", True)
+    monkeypatch.setattr(trading_safety, "get_global_trading_paused", lambda: False)
     error = trading_safety.trade_safety_error(
         {"trading_kill_switch": 1}, [], "BTC/USDT", 10.0
     )
@@ -63,6 +64,7 @@ def test_paper_trading_bypasses_live_kill_switches(monkeypatch):
 
 def test_total_exposure_limit(monkeypatch):
     monkeypatch.setattr(trading_safety, "GLOBAL_TRADING_ENABLED", True)
+    monkeypatch.setattr(trading_safety, "get_global_trading_paused", lambda: False)
     open_trades = [{"symbol": "ETH/USDT", "amount": 400.0, "status": "open"}]
     error = trading_safety.trade_safety_error(
         {"max_total_exposure_usdt": 500.0},
@@ -75,6 +77,7 @@ def test_total_exposure_limit(monkeypatch):
 
 def test_symbol_exposure_limit(monkeypatch):
     monkeypatch.setattr(trading_safety, "GLOBAL_TRADING_ENABLED", True)
+    monkeypatch.setattr(trading_safety, "get_global_trading_paused", lambda: False)
     open_trades = [{"symbol": "BTC/USDT", "amount": 80.0, "status": "open"}]
     error = trading_safety.trade_safety_error(
         {"max_symbol_exposure_usdt": 100.0},
@@ -87,6 +90,7 @@ def test_symbol_exposure_limit(monkeypatch):
 
 def test_trade_is_allowed_below_exposure_limits(monkeypatch):
     monkeypatch.setattr(trading_safety, "GLOBAL_TRADING_ENABLED", True)
+    monkeypatch.setattr(trading_safety, "get_global_trading_paused", lambda: False)
     error = trading_safety.trade_safety_error(
         {
             "max_total_exposure_usdt": 1000.0,
@@ -97,3 +101,25 @@ def test_trade_is_allowed_below_exposure_limits(monkeypatch):
         50.0,
     )
     assert error is None
+
+
+def test_persisted_global_pause_blocks_live_trade(monkeypatch):
+    monkeypatch.setattr(trading_safety, "GLOBAL_TRADING_ENABLED", True)
+    monkeypatch.setattr(trading_safety, "get_global_trading_paused", lambda: True)
+
+    error = trading_safety.trade_safety_error({}, [], "BTC/USDT", 10.0)
+
+    assert "global trading" in error
+
+
+def test_unavailable_global_pause_state_fails_closed(monkeypatch):
+    monkeypatch.setattr(trading_safety, "GLOBAL_TRADING_ENABLED", True)
+
+    def unavailable():
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(trading_safety, "get_global_trading_paused", unavailable)
+
+    error = trading_safety.trade_safety_error({}, [], "BTC/USDT", 10.0)
+
+    assert "unavailable" in error

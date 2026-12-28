@@ -20,7 +20,9 @@ if not ENCRYPTION_KEY:
 
 # ── Telegram ──────────────────────────────────────────────────────────────────
 BOT_TOKEN          = os.getenv("BOT_TOKEN", "YOUR_TELEGRAM_BOT_TOKEN")
+BOT_USERNAME       = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
 ADMIN_IDS          = [int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()]
+FLASK_SECRET_KEY   = os.getenv("FLASK_SECRET_KEY", "").strip()
 SUPPORT_CHANNEL_ID = os.getenv("SUPPORT_CHANNEL_ID", "")
 
 # ── Exchange API Keys (per-user keys stored in DB) ────────────────────────────

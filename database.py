@@ -3,7 +3,7 @@ database.py - PostgreSQL persistence layer for users, trades, settings
 """
 
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # Lazy import encryption to avoid circular import at startup
 
@@ -61,6 +61,12 @@ def init_db():
             trial_started_at    TEXT DEFAULT NULL,
             mexc_key_saved_at   TEXT DEFAULT NULL,
             created_at          TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+            setting_key   TEXT PRIMARY KEY,
+            setting_value TEXT NOT NULL,
+            updated_at    TEXT DEFAULT CURRENT_TIMESTAMP
         );
 
         CREATE TABLE IF NOT EXISTS crypto_payments (
@@ -2053,6 +2059,15 @@ def get_audit_log(user_id: int = None, limit: int = 20) -> list:
     return [dict(r) for r in rows]
 
 
+def write_admin_audit(admin_id: int, event_type: str, details: dict) -> None:
+    """Write an admin event and surface persistence failures to the caller."""
+    with get_conn() as conn:
+        conn.execute("""
+            INSERT INTO audit_log (user_id, event_type, details)
+            VALUES (?, ?, ?)
+        """, (int(admin_id), event_type, json.dumps(details, default=str)))
+
+
 # ── Web Dashboard token helpers ───────────────────────────────────────────────
 
 def create_webdash_token(user_id: int) -> str:
@@ -2178,6 +2193,271 @@ def delete_account_data(user_id: int) -> None:
             "DELETE FROM user_settings WHERE user_id=?",
             (user_id,),
         )
+
+
+# ── Web admin helpers ─────────────────────────────────────────────────────────
+
+def get_global_trading_paused() -> bool:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT setting_value FROM app_settings WHERE setting_key=?",
+            ("global_trading_paused",),
+        ).fetchone()
+    return bool(row and str(row["setting_value"]).lower() in {"1", "true", "yes"})
+
+
+def set_global_trading_paused(paused: bool) -> None:
+    value = "1" if paused else "0"
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO app_settings (setting_key, setting_value) VALUES (?, ?)",
+            ("global_trading_paused", "0"),
+        )
+        conn.execute(
+            "UPDATE app_settings SET setting_value=?, updated_at=? WHERE setting_key=?",
+            (
+                value,
+                datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+                "global_trading_paused",
+            ),
+        )
+
+
+def revoke_user_access(user_id: int) -> bool:
+    updated = False
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE users SET granted=0, sub_expiry=NULL WHERE user_id=?",
+            (user_id,),
+        )
+        updated = cur.rowcount > 0
+        if updated:
+            conn.execute(
+                "UPDATE user_settings SET trading_on=0 WHERE user_id=?",
+                (user_id,),
+            )
+    return updated
+
+
+def get_admin_overview_stats() -> dict:
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    today = now.date().isoformat()
+    since_7d = (now - timedelta(days=7)).date().isoformat()
+    with get_conn() as conn:
+        user_stats = conn.execute("""
+            SELECT COUNT(*) AS total_users,
+                   SUM(CASE WHEN substr(created_at, 1, 10) >= ?
+                       THEN 1 ELSE 0 END) AS new_users_7d,
+                   SUM(CASE WHEN granted=1 OR
+                       (sub_expiry IS NOT NULL AND sub_expiry > ?) THEN 1 ELSE 0 END)
+                       AS active_subscribers,
+                   SUM(CASE WHEN api_key IS NOT NULL AND api_key != ''
+                       THEN 1 ELSE 0 END) AS connected_exchanges
+            FROM users
+        """, (since_7d, now.isoformat())).fetchone()
+        trading_stats = conn.execute("""
+            SELECT COUNT(*) AS active_traders
+            FROM user_settings s
+            JOIN users u ON u.user_id=s.user_id
+            WHERE s.trading_on=1 AND u.api_key != ''
+              AND (u.granted=1 OR (u.sub_expiry IS NOT NULL AND u.sub_expiry > ?))
+        """, (now.isoformat(),)).fetchone()
+        trade_stats = conn.execute("""
+            SELECT SUM(CASE WHEN status='open' THEN 1 ELSE 0 END) AS open_trades,
+                   SUM(CASE WHEN status='closed' AND closed_at LIKE ?
+                       THEN 1 ELSE 0 END) AS trades_closed_today,
+                   COALESCE(SUM(CASE WHEN status='closed' AND closed_at LIKE ?
+                       THEN pnl ELSE 0 END), 0) AS pnl_today,
+                   COALESCE(SUM(CASE WHEN status='closed' THEN pnl ELSE 0 END), 0)
+                       AS total_realized_pnl
+            FROM trades
+        """, (f"{today}%", f"{today}%")).fetchone()
+        payment_stats = conn.execute("""
+            SELECT SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending_payments,
+                   COALESCE(SUM(CASE WHEN status='confirmed'
+                       THEN amount_usdt ELSE 0 END), 0) AS confirmed_payment_total
+            FROM crypto_payments
+        """).fetchone()
+        activity = conn.execute("""
+            SELECT substr(closed_at, 1, 10) AS day, COUNT(*) AS trades,
+                   COALESCE(SUM(pnl), 0) AS pnl
+            FROM trades
+            WHERE status='closed' AND closed_at >= ?
+            GROUP BY substr(closed_at, 1, 10)
+            ORDER BY day
+        """, ((now - timedelta(days=13)).date().isoformat(),)).fetchall()
+    return {
+        "total_users": int(user_stats["total_users"] or 0),
+        "new_users_7d": int(user_stats["new_users_7d"] or 0),
+        "active_subscribers": int(user_stats["active_subscribers"] or 0),
+        "connected_exchanges": int(user_stats["connected_exchanges"] or 0),
+        "active_traders": int(trading_stats["active_traders"] or 0),
+        "open_trades": int(trade_stats["open_trades"] or 0),
+        "trades_closed_today": int(trade_stats["trades_closed_today"] or 0),
+        "pnl_today": round(float(trade_stats["pnl_today"] or 0), 4),
+        "total_realized_pnl": round(float(trade_stats["total_realized_pnl"] or 0), 4),
+        "pending_payments": int(payment_stats["pending_payments"] or 0),
+        "confirmed_payment_total": round(
+            float(payment_stats["confirmed_payment_total"] or 0), 2
+        ),
+        "daily_activity": [
+            {
+                "day": row["day"],
+                "trades": int(row["trades"] or 0),
+                "pnl": round(float(row["pnl"] or 0), 4),
+            }
+            for row in activity
+        ],
+    }
+
+
+def list_admin_users(search: str = "", limit: int = 25, offset: int = 0) -> dict:
+    limit = max(1, min(int(limit), 50))
+    offset = max(0, int(offset))
+    search = str(search or "").strip()[:80]
+    search_pattern = f"%{search}%"
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    with get_conn() as conn:
+        count = conn.execute("""
+            SELECT COUNT(*) AS total
+            FROM users u
+            WHERE (? = '' OR CAST(u.user_id AS TEXT) LIKE ?
+                   OR COALESCE(u.username, '') LIKE ?)
+        """, (search, search_pattern, search_pattern)).fetchone()["total"]
+        rows = conn.execute("""
+            SELECT u.user_id, u.username, u.granted, u.sub_expiry, u.created_at,
+                   CASE WHEN u.granted=1 OR
+                       (u.sub_expiry IS NOT NULL AND u.sub_expiry > ?)
+                       THEN 1 ELSE 0 END AS access_active,
+                   CASE WHEN u.api_key IS NOT NULL AND u.api_key != ''
+                       THEN 1 ELSE 0 END AS has_exchange,
+                   COALESCE(s.trading_on, 0) AS trading_on,
+                   COALESCE(t.open_trades, 0) AS open_trades
+            FROM users u
+            LEFT JOIN user_settings s ON s.user_id=u.user_id
+            LEFT JOIN (
+                SELECT user_id, COUNT(*) AS open_trades
+                FROM trades WHERE status='open' GROUP BY user_id
+            ) t ON t.user_id=u.user_id
+            WHERE (? = '' OR CAST(u.user_id AS TEXT) LIKE ?
+                   OR COALESCE(u.username, '') LIKE ?)
+            ORDER BY u.created_at DESC
+            LIMIT ? OFFSET ?
+        """, (now, search, search_pattern, search_pattern, limit, offset)).fetchall()
+    return {"total": int(count or 0), "users": [dict(row) for row in rows]}
+
+
+def get_admin_user_profile(user_id: int) -> dict | None:
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    with get_conn() as conn:
+        user = conn.execute("""
+            SELECT user_id, username, granted, sub_expiry, trial_used,
+                   trial_started_at, exchange, created_at,
+                   CASE WHEN granted=1 OR
+                       (sub_expiry IS NOT NULL AND sub_expiry > ?)
+                       THEN 1 ELSE 0 END AS access_active,
+                   CASE WHEN api_key IS NOT NULL AND api_key != ''
+                       THEN 1 ELSE 0 END AS has_exchange
+            FROM users WHERE user_id=?
+        """, (now, user_id)).fetchone()
+        if not user:
+            return None
+        settings = conn.execute("""
+            SELECT symbol, trade_mode, trade_amount, trading_on, confirm_trades,
+                   trading_kill_switch, max_total_exposure_usdt,
+                   max_symbol_exposure_usdt
+            FROM user_settings WHERE user_id=?
+        """, (user_id,)).fetchone()
+        trade_stats = conn.execute("""
+            SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) AS wins,
+                   COALESCE(SUM(pnl), 0) AS total_pnl
+            FROM trades WHERE user_id=? AND status='closed'
+        """, (user_id,)).fetchone()
+        open_trades = conn.execute("""
+            SELECT id, symbol, side, entry_price, amount, exchange, opened_at
+            FROM trades WHERE user_id=? AND status='open'
+            ORDER BY opened_at DESC LIMIT 50
+        """, (user_id,)).fetchall()
+        payments = conn.execute("""
+            SELECT tx_hash, amount_usdt, months, status, created_at, confirmed_at, expiry
+            FROM crypto_payments WHERE user_id=?
+            ORDER BY created_at DESC LIMIT 20
+        """, (user_id,)).fetchall()
+        referrals = conn.execute(
+            "SELECT COUNT(*) AS total FROM referrals WHERE referrer_id=?",
+            (user_id,),
+        ).fetchone()["total"]
+    return {
+        "user": dict(user),
+        "settings": dict(settings) if settings else {},
+        "trade_stats": dict(trade_stats),
+        "open_trades": [dict(row) for row in open_trades],
+        "payments": [dict(row) for row in payments],
+        "referrals": int(referrals or 0),
+    }
+
+
+def list_admin_payments(status: str = "pending", limit: int = 100) -> list:
+    if status not in {"pending", "confirmed", "rejected"}:
+        raise ValueError("Unsupported payment status")
+    limit = max(1, min(int(limit), 100))
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT p.tx_hash, p.user_id, u.username, p.amount_usdt, p.months,
+                   p.status, p.created_at, p.confirmed_at, p.expiry
+            FROM crypto_payments p
+            LEFT JOIN users u ON u.user_id=p.user_id
+            WHERE p.status=?
+            ORDER BY p.created_at DESC LIMIT ?
+        """, (status, limit)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_admin_open_trades(limit: int = 100) -> list:
+    limit = max(1, min(int(limit), 100))
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT t.id, t.user_id, u.username, t.symbol, t.side, t.entry_price,
+                   t.amount, t.exchange, t.opened_at
+            FROM trades t LEFT JOIN users u ON u.user_id=t.user_id
+            WHERE t.status='open'
+            ORDER BY t.opened_at DESC LIMIT ?
+        """, (limit,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_admin_open_trade_user_ids() -> list[int]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT user_id FROM trades WHERE status='open' ORDER BY user_id"
+        ).fetchall()
+    return [int(row["user_id"]) for row in rows]
+
+
+def list_admin_recent_trades(limit: int = 25) -> list:
+    limit = max(1, min(int(limit), 100))
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT t.id, t.user_id, u.username, t.symbol, t.side, t.entry_price,
+                   t.exit_price, t.amount, t.pnl, t.pnl_pct, t.status, t.exchange,
+                   t.opened_at, t.closed_at
+            FROM trades t LEFT JOIN users u ON u.user_id=t.user_id
+            ORDER BY COALESCE(t.closed_at, t.opened_at) DESC LIMIT ?
+        """, (limit,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_admin_broadcast_user_ids() -> list[int]:
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT user_id FROM users
+            WHERE api_key != ''
+              AND (granted=1 OR (sub_expiry IS NOT NULL AND sub_expiry > ?))
+            ORDER BY user_id
+        """, (now,)).fetchall()
+    return [int(row["user_id"]) for row in rows]
 
 
 # ── Analytics helpers ─────────────────────────────────────────────────────────

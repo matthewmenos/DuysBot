@@ -10,26 +10,60 @@ Routes:
   GET  /terms-of-operation  - Terms of operation
   GET  /dashboard/<token>  - Personal analytics dashboard (24h token)
   GET  /api/analytics/<token> - JSON analytics data for dashboard charts
+  GET  /admin/login        - Telegram admin sign-in
+  GET  /admin              - Protected admin control room
+  /admin/api/*             - Protected admin data and operations
   GET  /health             - JSON health check
 """
 
 import os
 import json
+import hashlib
+import hmac
 import math
 import logging
 import mimetypes
+import re
+import secrets
 import time
 import threading
 from datetime import datetime, timedelta
-from flask import Flask, jsonify, abort, render_template, render_template_string, request
+from functools import wraps
+from urllib.parse import urlsplit
+from flask import (
+    Flask, jsonify, abort, redirect, render_template, render_template_string,
+    request, session, url_for,
+)
 
 logger = logging.getLogger(__name__)
 mimetypes.add_type("font/otf", ".otf")
 app = Flask(__name__, static_folder="static")
+app.secret_key = os.getenv("FLASK_SECRET_KEY") or None
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Strict",
+    SESSION_COOKIE_SECURE=True,
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+    MAX_CONTENT_LENGTH=16 * 1024,
+)
+
+ADMIN_LOGIN_MAX_AGE_SECONDS = 300
+ADMIN_LOGIN_FUTURE_SKEW_SECONDS = 30
+_ADMIN_TX_HASH_RE = re.compile(r"^[A-Za-z0-9:_-]{1,160}$")
 
 @app.context_processor
 def inject_current_year():
     return {"current_year": datetime.now().year}
+
+
+@app.after_request
+def protect_admin_responses(response):
+    if request.path == "/admin" or request.path.startswith("/admin/"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+    return response
 
 
 PUBLIC_PAGES = {
@@ -49,18 +83,153 @@ RATE_LIMIT_MAX   = 60   # requests
 RATE_LIMIT_WINDOW = 60  # seconds
 
 
-def _check_rate_limit(key: str) -> bool:
+def _check_rate_limit(key: str, max_requests: int = RATE_LIMIT_MAX) -> bool:
     """Return True if the request is allowed, False if rate-limited."""
     now = time.time()
     with _rate_lock:
         hits = _rate_store.get(key, [])
         hits = [t for t in hits if now - t < RATE_LIMIT_WINDOW]
-        if len(hits) >= RATE_LIMIT_MAX:
+        if len(hits) >= max_requests:
             _rate_store[key] = hits
             return False
         hits.append(now)
         _rate_store[key] = hits
         return True
+
+
+def _admin_auth_config() -> tuple[dict, str | None]:
+    from config import ADMIN_IDS, BOT_TOKEN, BOT_USERNAME, FLASK_SECRET_KEY
+
+    secret_key = app.secret_key or FLASK_SECRET_KEY
+    if secret_key:
+        app.secret_key = secret_key
+    if (
+        not re.fullmatch(r"[A-Za-z0-9_]{5,32}", BOT_USERNAME)
+        or not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]{20,}", BOT_TOKEN)
+    ):
+        return {}, "Configure BOT_USERNAME and BOT_TOKEN to enable Telegram admin sign-in."
+    if not ADMIN_IDS:
+        return {}, "Configure at least one Telegram ID in ADMIN_IDS."
+    if not secret_key or len(secret_key) < 32:
+        return {}, "Configure FLASK_SECRET_KEY with at least 32 characters."
+    return {
+        "admin_ids": set(ADMIN_IDS),
+        "bot_token": BOT_TOKEN,
+        "bot_username": BOT_USERNAME,
+    }, None
+
+
+def _verify_telegram_login(payload: dict, auth_config: dict) -> int | None:
+    if not isinstance(payload, dict) or len(payload) > 20:
+        return None
+    if any(not isinstance(key, str) or not re.fullmatch(r"[a-z_]+", key) for key in payload):
+        return None
+    if any(not isinstance(value, (str, int)) for value in payload.values()):
+        return None
+
+    supplied_hash = str(payload.get("hash", "")).lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", supplied_hash):
+        return None
+    try:
+        auth_date = int(payload["auth_date"])
+        telegram_id = int(payload["id"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    now = int(time.time())
+    if (
+        telegram_id <= 0
+        or auth_date < now - ADMIN_LOGIN_MAX_AGE_SECONDS
+        or auth_date > now + ADMIN_LOGIN_FUTURE_SKEW_SECONDS
+    ):
+        return None
+
+    check_string = "\n".join(
+        f"{key}={value}"
+        for key, value in sorted(payload.items())
+        if key != "hash"
+    )
+    secret_key = hashlib.sha256(auth_config["bot_token"].encode("utf-8")).digest()
+    expected_hash = hmac.new(
+        secret_key, check_string.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(expected_hash, supplied_hash):
+        return None
+    if telegram_id not in auth_config["admin_ids"]:
+        return None
+    return telegram_id
+
+
+def _same_origin_request() -> bool:
+    origin = request.headers.get("Origin", "")
+    if not origin:
+        return False
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    return parsed.scheme in {"http", "https"} and parsed.netloc.lower() == request.host.lower()
+
+
+def _admin_authenticated() -> bool:
+    auth_config, error = _admin_auth_config()
+    if error:
+        return False
+    try:
+        admin_id = int(session.get("admin_id", 0))
+    except (TypeError, ValueError):
+        return False
+    return admin_id in auth_config["admin_ids"]
+
+
+def _admin_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        _, config_error = _admin_auth_config()
+        if config_error:
+            if request.path.startswith("/admin/api/"):
+                return jsonify({"error": config_error}), 503
+            return render_template("admin_login.html", setup_error=config_error), 503
+        if not _admin_authenticated():
+            if request.path.startswith("/admin/api/"):
+                return jsonify({"error": "Admin authentication required."}), 401
+            return redirect(url_for("admin_login"))
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def _csrf_valid() -> bool:
+    token = request.headers.get("X-CSRF-Token", "") or request.form.get("csrf", "")
+    expected = session.get("csrf_token", "")
+    return bool(token and expected and hmac.compare_digest(token, expected))
+
+
+def _csrf_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not _csrf_valid():
+            return jsonify({"error": "Invalid or missing CSRF token."}), 403
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def _safe_audit_value(value):
+    if isinstance(value, dict):
+        redacted = {}
+        sensitive = (
+            "key", "secret", "token", "password", "pass", "authorization", "credential",
+        )
+        for key, item in value.items():
+            normalized = str(key).lower()
+            if any(part in normalized for part in sensitive):
+                redacted[str(key)] = "[redacted]"
+            else:
+                redacted[str(key)] = _safe_audit_value(item)
+        return redacted
+    if isinstance(value, list):
+        return [_safe_audit_value(item) for item in value[:100]]
+    if isinstance(value, str):
+        return value[:1000]
+    return value
 
 
 # ── Health ────────────────────────────────────────────────────────────────────
@@ -93,6 +262,346 @@ def public_page(page: str):
         current_page=page,
         page_title=title,
     )
+
+
+# ── Web admin authentication and operations ──────────────────────────────────
+
+@app.route("/admin/login")
+def admin_login():
+    auth_config, config_error = _admin_auth_config()
+    if config_error:
+        return render_template("admin_login.html", setup_error=config_error), 503
+    if _admin_authenticated():
+        return redirect(url_for("admin_dashboard"))
+    return render_template(
+        "admin_login.html",
+        setup_error=None,
+        bot_username=auth_config["bot_username"],
+    )
+
+
+@app.route("/admin/auth/telegram", methods=["POST"])
+def admin_telegram_auth():
+    auth_config, config_error = _admin_auth_config()
+    if config_error:
+        return jsonify({"error": config_error}), 503
+    ip = request.remote_addr or "unknown"
+    if not _check_rate_limit(f"{ip}:admin-login", max_requests=10):
+        return jsonify({"error": "Too many sign-in attempts. Try again shortly."}), 429
+    if not _same_origin_request():
+        return jsonify({"error": "Sign-in request origin was rejected."}), 403
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid Telegram sign-in payload."}), 400
+    admin_id = _verify_telegram_login(payload, auth_config)
+    if admin_id is None:
+        return jsonify({"error": "Telegram account could not be verified as an administrator."}), 401
+
+    session.clear()
+    session.permanent = True
+    session["admin_id"] = admin_id
+    session["csrf_token"] = secrets.token_urlsafe(32)
+    return jsonify({"ok": True, "redirect": url_for("admin_dashboard")})
+
+
+@app.route("/admin/logout", methods=["POST"])
+@_admin_required
+@_csrf_required
+def admin_logout():
+    session.clear()
+    return redirect(url_for("admin_login"))
+
+
+@app.route("/admin")
+@_admin_required
+def admin_dashboard():
+    return render_template(
+        "admin_dashboard.html",
+        admin_id=session["admin_id"],
+        csrf_token=session["csrf_token"],
+    )
+
+
+@app.route("/admin/api/overview")
+@_admin_required
+def admin_api_overview():
+    from config import GLOBAL_TRADING_ENABLED
+    from database import get_admin_overview_stats, get_global_trading_paused
+
+    return jsonify({
+        "stats": get_admin_overview_stats(),
+        "global_trading_paused": get_global_trading_paused(),
+        "global_trading_allowed_by_environment": bool(GLOBAL_TRADING_ENABLED),
+    })
+
+
+@app.route("/admin/api/users")
+@_admin_required
+def admin_api_users():
+    from database import list_admin_users
+
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+        limit = min(50, max(1, int(request.args.get("limit", "25"))))
+    except ValueError:
+        return jsonify({"error": "Page and limit must be integers."}), 400
+    result = list_admin_users(
+        search=request.args.get("q", ""),
+        limit=limit,
+        offset=(page - 1) * limit,
+    )
+    return jsonify({
+        **result,
+        "page": page,
+        "limit": limit,
+        "pages": (result["total"] + limit - 1) // limit,
+    })
+
+
+@app.route("/admin/api/users/<int:user_id>")
+@_admin_required
+def admin_api_user(user_id: int):
+    from database import get_admin_user_profile
+
+    profile = get_admin_user_profile(user_id)
+    if not profile:
+        return jsonify({"error": "User not found."}), 404
+    return jsonify(profile)
+
+
+@app.route("/admin/api/users/<int:user_id>/access", methods=["POST"])
+@_admin_required
+@_csrf_required
+def admin_api_user_access(user_id: int):
+    from database import (
+        grant_user_lifetime, revoke_user_access, upsert_user, write_admin_audit,
+    )
+
+    if user_id <= 0:
+        return jsonify({"error": "User ID must be positive."}), 400
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Expected a JSON object."}), 400
+    action = payload.get("action")
+    if not isinstance(action, str):
+        return jsonify({"error": "Action must be 'grant' or 'revoke'."}), 400
+    admin_id = int(session["admin_id"])
+    if action == "grant":
+        upsert_user(user_id)
+        grant_user_lifetime(user_id)
+        write_admin_audit(
+            admin_id,
+            "admin_access_granted",
+            {"admin_id": admin_id, "target_user_id": user_id, "access": "lifetime"},
+        )
+        return jsonify({"ok": True, "access": "lifetime"})
+    if action == "revoke":
+        if not revoke_user_access(user_id):
+            return jsonify({"error": "User not found."}), 404
+        write_admin_audit(
+            admin_id,
+            "admin_access_revoked",
+            {"admin_id": admin_id, "target_user_id": user_id},
+        )
+        return jsonify({"ok": True, "access": "revoked"})
+    return jsonify({"error": "Action must be 'grant' or 'revoke'."}), 400
+
+
+@app.route("/admin/api/payments")
+@_admin_required
+def admin_api_payments():
+    from database import list_admin_payments
+
+    status = request.args.get("status", "pending")
+    try:
+        payments = list_admin_payments(status=status)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"payments": payments})
+
+
+@app.route("/admin/api/payments/<tx_hash>/<action>", methods=["POST"])
+@_admin_required
+@_csrf_required
+def admin_api_payment_action(tx_hash: str, action: str):
+    from database import (
+        confirm_crypto_payment, reject_crypto_payment, write_admin_audit,
+    )
+
+    if not _ADMIN_TX_HASH_RE.fullmatch(tx_hash):
+        return jsonify({"error": "Invalid transaction reference."}), 400
+    admin_id = int(session["admin_id"])
+    if action == "confirm":
+        expiry = confirm_crypto_payment(tx_hash)
+        if expiry is None:
+            return jsonify({"error": "Payment is missing or no longer pending."}), 409
+        write_admin_audit(
+            admin_id,
+            "admin_crypto_payment_confirmed",
+            {"admin_id": admin_id, "tx_hash": tx_hash, "expiry": expiry},
+        )
+        return jsonify({"ok": True, "expiry": expiry})
+    if action == "reject":
+        if not reject_crypto_payment(tx_hash):
+            return jsonify({"error": "Payment is missing or no longer pending."}), 409
+        write_admin_audit(
+            admin_id,
+            "admin_crypto_payment_rejected",
+            {"admin_id": admin_id, "tx_hash": tx_hash},
+        )
+        return jsonify({"ok": True})
+    return jsonify({"error": "Action must be 'confirm' or 'reject'."}), 400
+
+
+@app.route("/admin/api/trading")
+@_admin_required
+def admin_api_trading():
+    from config import GLOBAL_TRADING_ENABLED
+    from database import (
+        get_global_trading_paused, list_admin_open_trades, list_admin_recent_trades,
+    )
+
+    return jsonify({
+        "global_trading_paused": get_global_trading_paused(),
+        "global_trading_allowed_by_environment": bool(GLOBAL_TRADING_ENABLED),
+        "open_trades": list_admin_open_trades(),
+        "recent_trades": list_admin_recent_trades(),
+    })
+
+
+@app.route("/admin/api/global-trading", methods=["POST"])
+@_admin_required
+@_csrf_required
+def admin_api_global_trading():
+    from config import GLOBAL_TRADING_ENABLED
+    from database import (
+        get_global_trading_paused, set_global_trading_paused, write_admin_audit,
+    )
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Expected a JSON object."}), 400
+    action = payload.get("action")
+    if not isinstance(action, str) or action not in {"pause", "resume"}:
+        return jsonify({"error": "Action must be 'pause' or 'resume'."}), 400
+    if action == "resume" and not GLOBAL_TRADING_ENABLED:
+        return jsonify({
+            "error": "Global trading remains disabled by GLOBAL_TRADING_ENABLED."
+        }), 409
+
+    paused = action == "pause"
+    set_global_trading_paused(paused)
+    admin_id = int(session["admin_id"])
+    write_admin_audit(
+        admin_id,
+        "admin_global_trading_paused" if paused else "admin_global_trading_resumed",
+        {"admin_id": admin_id, "paused": paused},
+    )
+    return jsonify({"ok": True, "global_trading_paused": get_global_trading_paused()})
+
+
+@app.route("/admin/api/system")
+@_admin_required
+def admin_api_system():
+    from backup import get_backup_list
+    from metrics import snapshot
+
+    return jsonify({"metrics": snapshot(), "backups": get_backup_list()})
+
+
+@app.route("/admin/api/audit")
+@_admin_required
+def admin_api_audit():
+    from database import get_audit_log
+
+    entries = []
+    for row in get_audit_log(limit=100):
+        item = dict(row)
+        details = item.get("details")
+        if isinstance(details, str):
+            try:
+                details = json.loads(details)
+            except json.JSONDecodeError:
+                details = {"unparsed": "[non-JSON audit details redacted]"}
+        item["details"] = _safe_audit_value(details)
+        entries.append(item)
+    return jsonify({"entries": entries})
+
+
+@app.route("/admin/api/jobs/broadcast", methods=["POST"])
+@_admin_required
+@_csrf_required
+def admin_api_broadcast():
+    from admin_jobs import admin_job_runtime_ready, submit_admin_job
+    from database import write_admin_audit
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Expected a JSON object."}), 400
+    raw_message = payload.get("message", "")
+    if payload.get("confirmed") is not True:
+        return jsonify({"error": "Confirm the broadcast before submitting it."}), 400
+    if not isinstance(raw_message, str):
+        return jsonify({"error": "Message must be plain text."}), 400
+    message = raw_message.strip()
+    if not message or len(message) > 4096:
+        return jsonify({"error": "Message must contain 1 to 4096 characters."}), 400
+    if not admin_job_runtime_ready():
+        return jsonify({"error": "The Telegram admin job worker is not available."}), 503
+    admin_id = int(session["admin_id"])
+    write_admin_audit(
+        admin_id,
+        "admin_broadcast_requested",
+        {"admin_id": admin_id, "message_length": len(message)},
+    )
+    try:
+        job_id = submit_admin_job("broadcast", {"message": message}, admin_id)
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
+    return jsonify({"ok": True, "job_id": job_id}), 202
+
+
+@app.route("/admin/api/jobs/close-all", methods=["POST"])
+@_admin_required
+@_csrf_required
+def admin_api_close_all():
+    from admin_jobs import admin_job_runtime_ready, submit_admin_job
+    from database import set_global_trading_paused, write_admin_audit
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Expected a JSON object."}), 400
+    if payload.get("confirmation") != "CLOSE ALL":
+        return jsonify({"error": "Type CLOSE ALL to confirm this operation."}), 400
+    if not admin_job_runtime_ready():
+        return jsonify({"error": "The Telegram admin job worker is not available."}), 503
+
+    admin_id = int(session["admin_id"])
+    set_global_trading_paused(True)
+    write_admin_audit(
+        admin_id,
+        "admin_global_close_requested",
+        {"admin_id": admin_id, "global_trading_paused": True},
+    )
+    try:
+        job_id = submit_admin_job("close_all", {}, admin_id)
+    except RuntimeError:
+        logger.exception("Could not queue admin global close")
+        return jsonify({
+            "error": "The close operation could not be queued. Global trading remains paused."
+        }), 503
+    return jsonify({"ok": True, "job_id": job_id}), 202
+
+
+@app.route("/admin/api/jobs/<job_id>")
+@_admin_required
+def admin_api_job(job_id: str):
+    from admin_jobs import get_admin_job
+
+    job = get_admin_job(job_id)
+    if not job:
+        return jsonify({"error": "Admin job not found or expired."}), 404
+    return jsonify(job)
 
 
 # ── Analytics JSON API ─────────────────────────────────────────────────────────

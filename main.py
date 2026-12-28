@@ -203,6 +203,8 @@ def main():
         2. Register the Telegram command menu.
         """
         restore_in_memory_state(application.bot_data)
+        from admin_jobs import configure_admin_job_runtime
+        configure_admin_job_runtime(application)
         await application.bot.set_my_commands(BOT_COMMANDS)
         try:
             from scheduler import reconcile_pending_order_intents

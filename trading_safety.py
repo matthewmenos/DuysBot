@@ -1,6 +1,7 @@
 """Central safety checks for live order placement."""
 
 from config import GLOBAL_TRADING_ENABLED
+from database import get_global_trading_paused
 
 
 def trade_safety_error(settings: dict, open_trades: list, symbol: str,
@@ -10,6 +11,11 @@ def trade_safety_error(settings: dict, open_trades: list, symbol: str,
         return None
     if not GLOBAL_TRADING_ENABLED:
         return "global trading kill switch is enabled"
+    try:
+        if get_global_trading_paused():
+            return "global trading kill switch is enabled"
+    except Exception:
+        return "global trading kill switch status is unavailable"
     if bool(settings.get("trading_kill_switch", 0)):
         return "per-user trading kill switch is enabled"
 
