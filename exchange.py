@@ -77,7 +77,12 @@ def get_exchange(exchange_id: str, api_key: str, api_secret: str, api_pass: str 
     }
     if exchange_id in PASSPHRASE_EXCHANGES and api_pass:
         params["password"] = api_pass
-    return cls(params)
+    exchange = cls(params)
+    if exchange_id == "bybit":
+        # Bybit's currency metadata endpoint requires additional private API access.
+        # Market responses already provide the currency codes used by this bot.
+        exchange.has["fetchCurrencies"] = False
+    return exchange
 
 
 def check_key_format(exchange_id: str, api_key: str, api_secret: str, api_pass: str = "") -> dict:
