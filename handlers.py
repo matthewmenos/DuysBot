@@ -127,7 +127,7 @@ def get_unauth_menu() -> ReplyKeyboardMarkup:
         [KeyboardButton("💳 Subscribe"), KeyboardButton("❓ Help")],
         [KeyboardButton("🏦 Exchanges")],
     ]
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True, persistent=True)
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
 
 
 # Map button labels → handler functions (populated at bottom of file)
