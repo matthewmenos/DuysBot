@@ -17,12 +17,14 @@ import os
 import json
 import math
 import logging
+import mimetypes
 import time
 import threading
 from datetime import datetime, timedelta
 from flask import Flask, jsonify, abort, render_template, render_template_string, request
 
 logger = logging.getLogger(__name__)
+mimetypes.add_type("font/otf", ".otf")
 app = Flask(__name__, static_folder="static")
 
 PUBLIC_PAGES = {

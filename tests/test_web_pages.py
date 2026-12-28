@@ -30,6 +30,9 @@ def test_public_site_assets_are_served():
 
     assert client.get("/static/site.css").status_code == 200
     assert client.get("/static/site.js").status_code == 200
+    font = client.get("/static/fonts/chinese-rocks-rg.otf")
+    assert font.status_code == 200
+    assert font.mimetype == "font/otf"
 
 
 def test_unknown_public_page_returns_not_found():

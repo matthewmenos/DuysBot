@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "Chinese Rocks";
+  src: url("/static/fonts/chinese-rocks-rg.otf") format("opentype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
   --paper: #f3f0e8;
@@ -11,8 +19,9 @@
   --accent-dark: #94462c;
   --accent-pale: #f1dfd4;
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-  --sans: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-  --serif: Georgia, "Times New Roman", serif;
+  --sans: "Work Sans", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --serif: "Work Sans", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --display: "Chinese Rocks", var(--sans);
   --content: 1160px;
 }
 
@@ -238,6 +247,12 @@ svg { display: block; }
   .plan-featured { margin-top: 7px; }
   .closing-card { grid-template-columns: 1fr; gap: 23px; }
   .closing-card .button { justify-self: start; }
+}
+
+h1, h2, h3, h4, h5, h6,
+strong, b, em,
+.eyebrow, .fact-value, .plan-price, .card-kicker, .step-number {
+  font-family: var(--display);
   .site-footer { padding-bottom: 26px; }
   .footer-row { align-items: flex-start; flex-direction: column; gap: 16px; }
   .footer-links { gap: 14px; }
