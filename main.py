@@ -10,7 +10,7 @@ from telegram.error import Conflict, RetryAfter
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, CallbackQueryHandler, ContextTypes
 from config import BOT_TOKEN
 from handlers import (
-    start, balance, start_trade, stop_trade, settings, history,
+    start, balance, test_exchange, start_trade, stop_trade, settings, history,
     chart, pnl, help_cmd, health, summary, exchanges, support,
     grant, panic, close_all_cmd, reply_user,
     handle_message, handle_callback,
@@ -90,6 +90,7 @@ def main():
 
     # Command handlers
     app.add_handler(CommandHandler("balance", balance))
+    app.add_handler(CommandHandler("testexchange", test_exchange))
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("start_trade", start_trade))
     app.add_handler(CommandHandler("stop_trade", stop_trade))
@@ -153,6 +154,7 @@ def main():
     BOT_COMMANDS = [
         BotCommand("start",       "🚀 Start / onboarding"),
         BotCommand("balance",     "💰 View your exchange balance"),
+        BotCommand("testexchange","🔌 Test read-only exchange access"),
         BotCommand("start_trade", "▶️ Enable auto-trading"),
         BotCommand("stop_trade",  "⏹ Disable auto-trading"),
         BotCommand("positions",   "📂 View open positions"),

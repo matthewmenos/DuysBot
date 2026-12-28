@@ -723,22 +723,31 @@ def update_setting(user_id: int, key: str, value):
 # ── Trade helpers ─────────────────────────────────────────────────────────────
 
 def create_order_intent(intent_key: str, user_id: int, symbol: str, side: str,
-                        amount: float, exchange: str) -> dict | None:
-    """Create a durable order intent. Returns None if the key already exists."""
+                        amount: float, exchange: str,
+                        client_order_id: str = "") -> dict | None:
+    """Create a durable order intent, blocking symbols with unresolved submissions."""
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT id, status, exchange_order_id FROM order_intents WHERE intent_key=?",
-            (intent_key,),
+            """
+            SELECT id, status, exchange_order_id
+            FROM order_intents
+            WHERE intent_key=?
+               OR (
+                   user_id=? AND exchange=? AND symbol=?
+                   AND status IN ('ambiguous','pending','placed')
+               )
+            """,
+            (intent_key, user_id, exchange, symbol),
         ).fetchone()
         if row:
             return None
         conn.execute(
             """
             INSERT INTO order_intents
-                (intent_key, user_id, symbol, side, amount, exchange, status)
-            VALUES (?, ?, ?, ?, ?, ?, 'pending')
+                (intent_key, user_id, symbol, side, amount, exchange, status, exchange_order_id)
+            VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
             """,
-            (intent_key, user_id, symbol, side, amount, exchange),
+            (intent_key, user_id, symbol, side, amount, exchange, client_order_id or None),
         )
         row = conn.execute(
             "SELECT id, status, exchange_order_id FROM order_intents WHERE intent_key=?",
@@ -764,7 +773,7 @@ def update_order_intent(intent_key: str, status: str,
 def get_pending_order_intents() -> list:
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM order_intents WHERE status IN ('pending','placed') "
+            "SELECT * FROM order_intents WHERE status IN ('pending','placed','ambiguous') "
             "ORDER BY created_at ASC"
         ).fetchall()
     return [dict(r) for r in rows]

@@ -31,6 +31,54 @@ def test_dca_status_update_is_scoped_to_the_owner(monkeypatch):
     assert statuses == {1: "paused", 2: "active"}
 
 
+def test_unresolved_order_intent_blocks_automated_retries(monkeypatch):
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        """
+        CREATE TABLE order_intents (
+            id INTEGER PRIMARY KEY,
+            intent_key TEXT UNIQUE,
+            user_id INTEGER,
+            symbol TEXT,
+            side TEXT,
+            amount REAL,
+            exchange TEXT,
+            status TEXT,
+            exchange_order_id TEXT,
+            error_text TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    monkeypatch.setattr(database, "get_conn", lambda: connection)
+
+    try:
+        first = database.create_order_intent(
+            "first", 101, "BTC/USDT", "buy", 25, "bybit", "first-client-id"
+        )
+        assert first["exchange_order_id"] == "first-client-id"
+
+        assert database.create_order_intent(
+            "retry-while-pending", 101, "BTC/USDT", "buy", 25, "bybit"
+        ) is None
+        database.update_order_intent(
+            "first", "ambiguous", "client-order-id", "response was lost"
+        )
+        pending = database.get_pending_order_intents()
+
+        assert database.create_order_intent(
+            "retry", 101, "BTC/USDT", "buy", 25, "bybit"
+        ) is None
+        assert [intent["intent_key"] for intent in pending] == ["first"]
+        assert database.create_order_intent(
+            "other-symbol", 101, "ETH/USDT", "buy", 25, "bybit"
+        )
+    finally:
+        connection.close()
+
+
 def test_invalid_dashboard_token_is_json_escaped(monkeypatch):
     monkeypatch.setattr(database, "get_webdash_token_user", lambda token: None)
     token = '<tag>&"'

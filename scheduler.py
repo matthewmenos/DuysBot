@@ -12,6 +12,7 @@ import json
 import logging
 import time
 import asyncio
+import uuid
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timedelta
 from telegram.ext import ContextTypes
@@ -26,7 +27,13 @@ from database import (
     get_users_expiring_soon, has_open_trade_for_symbol,
     log_signal_to_db, get_platform_stats, write_audit,
 )
-from exchange import get_exchange, fetch_ohlcv, fetch_ticker, place_market_order
+from exchange import (
+    AmbiguousOrderSubmission,
+    get_exchange,
+    fetch_ohlcv,
+    fetch_ticker,
+    place_market_order,
+)
 from strategy import generate_signal
 from arbitrage import run_arbitrage_scan
 from logger_setup import (
@@ -96,19 +103,53 @@ async def reconcile_pending_order_intents(context) -> None:
                 creds["api_secret"],
                 creds.get("api_pass", ""),
             )
+            order_params = (
+                {"clientOrderId": intent["exchange_order_id"]}
+                if intent["status"] in ("ambiguous", "pending")
+                else {}
+            )
             order = await asyncio.to_thread(
                 exchange.fetch_order,
                 intent["exchange_order_id"],
                 intent["symbol"],
+                order_params,
             )
             status = str(order.get("status", "")).lower()
-            if status in ("closed", "filled", "canceled", "cancelled", "expired", "rejected"):
+            if status in ("open", "new", "partially_filled"):
+                if intent["status"] in ("ambiguous", "pending"):
+                    await asyncio.to_thread(
+                        update_order_intent,
+                        intent["intent_key"],
+                        "ambiguous",
+                        str(order.get("id") or intent["exchange_order_id"]),
+                        f"Exchange reports order status: {status}; manual review required.",
+                    )
+                else:
+                    await asyncio.to_thread(
+                        update_order_intent,
+                        intent["intent_key"],
+                        "placed",
+                        str(order.get("id") or intent["exchange_order_id"]),
+                    )
+            elif status in ("closed", "filled", "canceled", "cancelled", "expired", "rejected"):
                 final_status = "completed" if status in ("closed", "filled") else "cancelled"
+                if (
+                    intent["status"] in ("ambiguous", "pending")
+                    and final_status == "completed"
+                ):
+                    await asyncio.to_thread(
+                        update_order_intent,
+                        intent["intent_key"],
+                        "ambiguous",
+                        str(order.get("id") or intent["exchange_order_id"]),
+                        f"Exchange reports order status: {status}; manual review required.",
+                    )
+                    continue
                 await asyncio.to_thread(
                     update_order_intent,
                     intent["intent_key"],
                     final_status,
-                    intent["exchange_order_id"],
+                    str(order.get("id") or intent["exchange_order_id"]),
                 )
         except Exception as exc:
             logger.warning(
@@ -377,7 +418,7 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
                             )
                             return
                 except Exception:
-                    pass
+                    logger.exception("Could not persist failed order intent %s", intent_key)
             except Exception as _cb_e:
                 logger.debug(f"[CB] Circuit breaker check failed (non-fatal): {_cb_e}")
 
@@ -606,6 +647,7 @@ async def _execute_buy(context, user_id, exchange, exchange_id, symbol, price, a
 
         from database import create_order_intent, update_order_intent
         intent_key = f"{user_id}:{exchange_id}:{symbol}:buy:{int(time.time() // 60)}:{amount:.6f}"
+        client_order_id = uuid.uuid4().hex
         intent = await asyncio.to_thread(
             create_order_intent,
             intent_key,
@@ -614,6 +656,7 @@ async def _execute_buy(context, user_id, exchange, exchange_id, symbol, price, a
             "buy",
             amount,
             exchange_id,
+            client_order_id,
         )
         if intent is None:
             logger.info(
@@ -623,7 +666,9 @@ async def _execute_buy(context, user_id, exchange, exchange_id, symbol, price, a
             )
             return
 
-        order = place_market_order(exchange, symbol, "buy", amount)
+        order = place_market_order(
+            exchange, symbol, "buy", amount, client_order_id=client_order_id
+        )
         order_id = str(order.get("id", "N/A"))
         await asyncio.to_thread(
             update_order_intent,
@@ -657,22 +702,33 @@ async def _execute_buy(context, user_id, exchange, exchange_id, symbol, price, a
         if intent_key:
             try:
                 from database import update_order_intent
+                is_ambiguous = isinstance(e, AmbiguousOrderSubmission)
                 await asyncio.to_thread(
                     update_order_intent,
                     intent_key,
-                    "failed",
+                    "ambiguous" if is_ambiguous else "failed",
+                    e.client_order_id if is_ambiguous else "",
                     error_text=str(e),
                 )
             except Exception:
                 pass
         logger.error(f"Buy failed user={user_id} symbol={symbol}: {e}")
+        if isinstance(e, AmbiguousOrderSubmission):
+            user_message = (
+                f"⚠️ <b>Order outcome unknown</b> for <code>{symbol}</code>.\n\n"
+                f"Check exchange order history for client ID "
+                f"<code>{e.client_order_id}</code> before trying again. "
+                "Automatic buys for this symbol are paused until this is resolved."
+            )
+        else:
+            user_message = (
+                f"⚠️ <b>Order failed</b> for <code>{symbol}</code>\n\n"
+                "The exchange returned an error. Please check your API key permissions, "
+                "available balance, and minimum order size. Contact support if the issue persists."
+            )
         await context.bot.send_message(
             chat_id=user_id,
-            text=(
-                f"⚠️ <b>Order failed</b> for <code>{symbol}</code>\n\n"
-                f"The exchange returned an error. Please check your API key permissions, "
-                f"available balance, and minimum order size. Contact support if the issue persists."
-            ),
+            text=user_message,
             parse_mode="HTML"
         )
         await report_error_to_admin(context, e, f"buy_order uid={user_id} {symbol}")
@@ -1415,13 +1471,21 @@ async def _execute_tv_trade(context, job: dict):
             )
     except Exception as e:
         log_webhook(user_id, token, str(job), action, symbol, "error", str(e))
-        await context.bot.send_message(
-            chat_id=user_id,
-            text=(
+        if isinstance(e, AmbiguousOrderSubmission):
+            failure_text = (
+                f"⚠️ <b>TradingView order outcome unknown</b>\n\n"
+                f"Check exchange history for client ID "
+                f"<code>{e.client_order_id}</code> before retrying this alert."
+            )
+        else:
+            failure_text = (
                 f"❌ <b>TradingView webhook error</b>\n\n"
                 f"Action <code>{action.upper()}</code> on <code>{symbol}</code> failed. "
                 f"Check your exchange connection and balance."
-            ),
+            )
+        await context.bot.send_message(
+            chat_id=user_id,
+            text=failure_text,
             parse_mode="HTML"
         )
         raise
@@ -1495,13 +1559,25 @@ async def run_dca_orders(context):
         except Exception as e:
             logger.error(f"[DCA] Plan {plan['id']} uid={user_id}: {e}", exc_info=True)
             await report_error_to_admin(context, e, f"dca_plan {plan['id']}")
+            if isinstance(e, AmbiguousOrderSubmission):
+                await asyncio.to_thread(
+                    set_dca_status, user_id, plan["id"], "paused"
+                )
+                user_message = (
+                    f"⚠️ <b>DCA plan paused</b> — order outcome is unknown for "
+                    f"<code>{plan['symbol']}</code>.\n\n"
+                    f"Check exchange order history for client ID "
+                    f"<code>{e.client_order_id}</code> before resuming the plan."
+                )
+            else:
+                user_message = (
+                    f"⚠️ <b>DCA Error</b> — <code>{plan['symbol']}</code>\n\n"
+                    "The scheduled buy could not be placed. Check your exchange connection "
+                    "and balance, then use /dca to review your plan."
+                )
             await context.bot.send_message(
                 chat_id=user_id,
-                text=(
-                    f"⚠️ <b>DCA Error</b> — <code>{plan['symbol']}</code>\n\n"
-                    f"The scheduled buy could not be placed. Check your exchange connection "
-                    f"and balance, then use /dca to review your plan."
-                ),
+                text=user_message,
                 parse_mode="HTML"
             )
 
@@ -1694,6 +1770,20 @@ async def run_smart_orders(context):
 
         except Exception as e:
             logger.error(f"[SMART] order {order['id']} uid={uid}: {e}", exc_info=True)
+            if isinstance(e, AmbiguousOrderSubmission):
+                update_smart_order_status(
+                    order["id"], "paused", order.get("slices_done", 0)
+                )
+                await context.bot.send_message(
+                    chat_id=uid,
+                    parse_mode="HTML",
+                    text=(
+                        f"⚠️ <b>{otype.upper()} paused</b> — order outcome is unknown "
+                        f"for <code>{order['symbol']}</code>.\n\n"
+                        f"Check exchange history for client ID "
+                        f"<code>{e.client_order_id}</code> before resuming."
+                    ),
+                )
 
 
 # ── Paper trade TP/SL monitor ─────────────────────────────────────────────────

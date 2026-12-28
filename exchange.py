@@ -5,6 +5,8 @@ Supports: Binance, Bybit, OKX, MEXC, KuCoin, Coinbase Advanced, BingX, Gate.io
 
 import ccxt
 import logging
+import math
+import uuid
 from retry_utils import retry_sync
 
 logger = logging.getLogger(__name__)
@@ -108,6 +110,27 @@ def check_key_format(exchange_id: str, api_key: str, api_secret: str, api_pass: 
     return {"valid": True}
 
 
+def check_exchange_connection(exchange: ccxt.Exchange) -> dict:
+    """Test read-only balance access and return a sanitized diagnostic."""
+    try:
+        exchange.fetch_balance()
+        return {"valid": True}
+    except ccxt.PermissionDenied:
+        message = "The API key is valid, but it does not have permission to read balances."
+    except ccxt.AuthenticationError:
+        message = "The API key or secret is invalid, expired, or not authorized."
+    except ccxt.RateLimitExceeded:
+        message = "The exchange rate-limited the connection test. Wait and try again."
+    except ccxt.NetworkError:
+        message = "The exchange could not be reached. Check its status and try again."
+    except ccxt.ExchangeError:
+        message = "The exchange rejected the balance request. Check the exchange API status and key permissions."
+    except Exception:
+        logger.exception("Unexpected exchange connection-test failure (%s)", exchange.id)
+        message = "An unexpected error occurred while testing the exchange connection."
+    return {"valid": False, "error": message}
+
+
 # ── Exchange data helpers (synchronous — called from scheduler threads) ───────
 
 def fetch_balance(exchange: ccxt.Exchange) -> dict:
@@ -159,20 +182,116 @@ def fetch_ohlcv(exchange: ccxt.Exchange, symbol: str, timeframe: str = "1h", lim
         raise
 
 
-def place_market_order(exchange: ccxt.Exchange, symbol: str, side: str, amount_usdt: float) -> dict:
+def place_market_order(
+    exchange: ccxt.Exchange,
+    symbol: str,
+    side: str,
+    amount_usdt: float,
+    client_order_id: str | None = None,
+) -> dict:
+    if side not in {"buy", "sell"}:
+        raise ValueError("side must be 'buy' or 'sell'")
+    if (
+        isinstance(amount_usdt, bool)
+        or not isinstance(amount_usdt, (int, float))
+        or not math.isfinite(amount_usdt)
+        or amount_usdt <= 0
+    ):
+        raise ValueError("amount_usdt must be a positive finite number")
+    if not symbol:
+        raise ValueError("symbol cannot be empty")
+
     try:
-        ticker = retry_sync(exchange.fetch_ticker, symbol, attempts=3, delay_seconds=0.25)
-        price  = ticker["last"]
-        qty    = exchange.amount_to_precision(symbol, amount_usdt / price)
+        ticker = retry_sync(
+            exchange.fetch_ticker,
+            symbol,
+            attempts=3,
+            delay_seconds=0.25,
+            retry_exceptions=(ccxt.NetworkError, ccxt.RateLimitExceeded),
+        )
+        try:
+            price = float(ticker.get("last"))
+        except (TypeError, ValueError):
+            price = 0.0
+        if not math.isfinite(price) or price <= 0:
+            raise ValueError(f"Exchange returned an invalid price for {symbol}")
+
+        markets = exchange.load_markets()
+        market = markets.get(symbol)
+        if not market:
+            raise ValueError(f"Market {symbol} is not available on {exchange.id}")
+        quote = market.get("quote")
+        if quote != "USDT":
+            raise ValueError(f"{symbol} is not a USDT-quoted market")
+
+        qty = float(exchange.amount_to_precision(symbol, amount_usdt / price))
+        if not math.isfinite(qty) or qty <= 0:
+            raise ValueError(f"Order amount is below the precision supported for {symbol}")
+
+        limits = market.get("limits") or {}
+        amount_limits = limits.get("amount") or {}
+        cost_limits = limits.get("cost") or {}
+        amount_min = amount_limits.get("min")
+        amount_max = amount_limits.get("max")
+        cost_min = cost_limits.get("min")
+        cost_max = cost_limits.get("max")
+        if amount_min is not None and qty < float(amount_min):
+            raise ValueError(
+                f"Order quantity {qty:g} is below {symbol}'s minimum of {float(amount_min):g}"
+            )
+        if amount_max is not None and qty > float(amount_max):
+            raise ValueError(
+                f"Order quantity {qty:g} exceeds {symbol}'s maximum of {float(amount_max):g}"
+            )
+        estimated_cost = qty * price
+        if cost_min is not None and estimated_cost < float(cost_min):
+            raise ValueError(
+                f"Order value {estimated_cost:.8g} USDT is below the exchange minimum "
+                f"of {float(cost_min):.8g} USDT"
+            )
+        if cost_max is not None and estimated_cost > float(cost_max):
+            raise ValueError(
+                f"Order value {estimated_cost:.8g} USDT exceeds the exchange maximum "
+                f"of {float(cost_max):.8g} USDT"
+            )
+
+        client_order_id = client_order_id or uuid.uuid4().hex
+        params = {"clientOrderId": client_order_id}
         if side == "buy":
-            order = exchange.create_market_buy_order(symbol, float(qty))
+            submit = exchange.create_market_buy_order
         else:
-            order = exchange.create_market_sell_order(symbol, float(qty))
-        logger.info(f"Order placed: {side} {qty} {symbol} @ ~{price}")
+            submit = exchange.create_market_sell_order
+        try:
+            order = submit(symbol, qty, params)
+        except ccxt.NetworkError as exc:
+            try:
+                order = exchange.fetch_order(
+                    client_order_id, symbol, {"clientOrderId": client_order_id}
+                )
+            except Exception:
+                raise AmbiguousOrderSubmission(client_order_id) from exc
+            if not order:
+                raise AmbiguousOrderSubmission(client_order_id) from exc
+            logger.warning(
+                "Recovered market order %s after an uncertain submission response",
+                client_order_id,
+            )
+        logger.info("Order placed: %s %s %s @ ~%s", side, qty, symbol, price)
         return order
     except Exception as e:
         logger.error(f"place_market_order error: {e}")
         raise
+
+
+class AmbiguousOrderSubmission(RuntimeError):
+    """A market order may have been accepted but could not be reconciled."""
+
+    def __init__(self, client_order_id: str):
+        self.client_order_id = client_order_id
+        super().__init__(
+            "The exchange response was lost and the order could not be confirmed. "
+            f"Check order history for client order ID {client_order_id} before retrying."
+        )
 
 
 def close_all_positions(exchange: ccxt.Exchange, open_trades: list) -> list:
@@ -189,26 +308,26 @@ def close_all_positions(exchange: ccxt.Exchange, open_trades: list) -> list:
     return results
 
 
-def get_min_trade_amount(exchange: ccxt.Exchange, symbol: str) -> float:
+def get_min_trade_amount(exchange: ccxt.Exchange, symbol: str) -> float | None:
     """
     Return the minimum order size in USDT for the given symbol.
-    Returns 0.0 if the exchange doesn't publish limits (safe fallback).
+    Return None when the exchange does not publish an order minimum.
     """
-    try:
-        markets = exchange.load_markets()
-        market  = markets.get(symbol, {})
-        limits  = market.get("limits", {})
-        amount  = limits.get("cost", {}).get("min") or limits.get("amount", {}).get("min", 0)
-        price   = (market.get("info") or {}).get("lastPrice") or 1
-        # cost min is in quote (USDT), amount min is in base — convert
-        if limits.get("cost", {}).get("min"):
-            return float(limits["cost"]["min"])
-        elif limits.get("amount", {}).get("min"):
-            return float(limits["amount"]["min"]) * float(price)
-        return 0.0
-    except Exception as e:
-        logger.warning(f"get_min_trade_amount error ({symbol}): {e}")
-        return 0.0
+    market = exchange.load_markets().get(symbol)
+    if not market:
+        raise ValueError(f"Market {symbol} is not available on {exchange.id}")
+    limits = market.get("limits") or {}
+    cost_min = (limits.get("cost") or {}).get("min")
+    if cost_min is not None and float(cost_min) > 0:
+        return float(cost_min)
+    amount_min = (limits.get("amount") or {}).get("min")
+    if amount_min is None or float(amount_min) <= 0:
+        return None
+    ticker = exchange.fetch_ticker(symbol)
+    price = float(ticker.get("last") or 0)
+    if not math.isfinite(price) or price <= 0:
+        raise ValueError(f"Exchange returned an invalid price for {symbol}")
+    return float(amount_min) * price
 
 
 # ── Paper order simulation ────────────────────────────────────────────────────

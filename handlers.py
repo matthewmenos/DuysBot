@@ -42,6 +42,7 @@ from exchange import (
     SUPPORTED_EXCHANGES, EXCHANGE_LABELS, close_all_positions,
     fetch_usdt_balance, PASSPHRASE_EXCHANGES, check_key_format,
     get_exchange_label, get_exchange_note, get_min_trade_amount,
+    check_exchange_connection,
 )
 from strategy import generate_signal
 from persistence import get_arb_sel, set_arb_sel, K_ARB_SEL
@@ -314,6 +315,13 @@ async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.HTML
         )
 
+    except ccxt.PermissionDenied:
+        await msg.edit_text(
+            f"❌ <b>Permission Denied</b>\n\n"
+            f"Your API keys lack the required permissions.\n"
+            f"Enable <b>Read</b> access on your exchange API settings.",
+            parse_mode=ParseMode.HTML
+        )
     except ccxt.AuthenticationError:
         await msg.edit_text(
             f"❌ <b>Authentication Failed</b>\n\n"
@@ -321,18 +329,34 @@ async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Please update them via /settings → ⚙️ Settings → 🔑 Connect Exchange.",
             parse_mode=ParseMode.HTML
         )
-    except ccxt.PermissionDenied:
-        await msg.edit_text(
-            f"❌ <b>Permission Denied</b>\n\n"
-            f"Your API keys lack the required permissions.\n"
-            f"Enable <b>Read</b> and <b>Spot Trading</b> on your exchange API settings.",
-            parse_mode=ParseMode.HTML
-        )
     except Exception as e:
         await msg.edit_text(
             f"❌ <b>Could not fetch balance</b>\n\n<code>{str(e)[:200]}</code>",
             parse_mode=ParseMode.HTML
         )
+
+
+@require_granted
+@require_creds
+async def test_exchange(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Explicit, read-only exchange credential and balance-permission test."""
+    user = get_user(update.effective_user.id)
+    msg = await update.effective_message.reply_text("⏳ Testing read-only exchange access...")
+    exchange = get_exchange(
+        user["exchange"], user["api_key"], user["api_secret"], user["api_pass"]
+    )
+    result = await asyncio.to_thread(check_exchange_connection, exchange)
+    if result["valid"]:
+        text = (
+            f"✅ <b>{get_exchange_label(user['exchange'])} connection verified.</b>\n\n"
+            "Read-only balance access works. No order was placed."
+        )
+    else:
+        text = (
+            f"❌ <b>{get_exchange_label(user['exchange'])} connection test failed.</b>\n\n"
+            f"{result['error']}\n\nNo order was placed."
+        )
+    await msg.edit_text(text, parse_mode=ParseMode.HTML)
 
 
 # ── /start_trade ──────────────────────────────────────────────────────────────
@@ -1731,6 +1755,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "<b>💼 Trading</b>\n"
         "  /dashboard     — Full overview in one screen\n"
         "  /balance       — View exchange balance\n"
+        "  /testexchange  — Test read-only exchange access\n"
         "  /start_trade   — Enable auto-trading\n"
         "  /stop_trade    — Disable auto-trading\n"
         "  /health        — Monitor open trades live\n"
@@ -2896,7 +2921,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         switch_exchange(uid, exch_id)
         await query.message.reply_text(
             f"✅ Switched to <b>{EXCHANGE_LABELS.get(exch_id, exch_id)}</b> using saved keys.\n\n"
-            f"💡 Use /balance to confirm the connection is working.",
+            f"💡 Run /testexchange to confirm read-only access.",
             parse_mode=ParseMode.HTML
         )
 
@@ -3329,7 +3354,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     chat_id=uid,
                     text=f"✅ <b>{EXCHANGE_LABELS.get(exch_id, exch_id)}</b> keys saved!\n\n"
                          f"🔒 Stored securely in the database.\n"
-                         f"💡 Use /balance to verify the connection is working.{mexc_note}",
+                         f"💡 Run /testexchange to verify read-only access.{mexc_note}",
                     parse_mode=ParseMode.HTML
                 )
 
@@ -3359,7 +3384,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 chat_id=uid,
                 text=f"✅ <b>{EXCHANGE_LABELS.get(exch_id, exch_id)}</b> keys saved!\n\n"
                      f"🔒 Stored securely in the database.\n"
-                     f"💡 Use /balance to verify the connection is working.",
+                     f"💡 Run /testexchange to verify read-only access.",
                 parse_mode=ParseMode.HTML
             )
 
