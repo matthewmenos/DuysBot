@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block description %}Privacy policy for DUYS Trading Bot, including information processed, data controls, and how to contact support.{% endblock %}
+{% block content %}
+<section class="page-hero">
+  <div class="wrap">
+    <p class="eyebrow">Privacy</p>
+    <h1 class="section-heading">Privacy policy</h1>
+    <p class="section-intro">This page explains what information DUYS Trading Bot processes to provide its Telegram trading tools and how to use the available account controls.</p>
+  </div>
+</section>
+<section class="page-content">
+  <article class="wrap legal-doc">
+    <p class="legal-meta">Service: DUYS Trading Bot · Last updated: December 28, 2026</p>
+    <section class="legal-section">
+      <h2>1. Who operates the service</h2>
+      <p>DUYS Trading Bot (“DUYS,” “the bot,” or “the service”) is operated under the service name DUYS Trading Bot. For privacy or support requests, contact the bot at <a href="https://t.me/DUYSTradingBot">@DUYSTradingBot</a>. Support messages sent through the bot may be forwarded to the private support channel configured by the operator.</p>
+    </section>
+    <section class="legal-section">
+      <h2>2. Information the service processes</h2>
+      <p>The information processed depends on which features you use. It may include:</p>
+      <ul>
+        <li>Telegram account identifiers and profile details, such as your Telegram user ID, username, or display name.</li>
+        <li>Exchange API credentials you choose to connect, including keys, secrets, and exchange-specific passphrases.</li>
+        <li>Trading preferences, risk settings, orders, position and trade history, signals, price alerts, and related audit events.</li>
+        <li>Subscription status, payment references, transaction hashes, and information needed to verify a payment.</li>
+        <li>Messages you send to support and information included in webhook requests or other features you enable.</li>
+        <li>For dashboard and API rate limiting, the service may temporarily process the request IP address. The hosting provider may also create standard server logs.</li>
+      </ul>
+    </section>
+    <section class="legal-section">
+      <h2>3. How information is used and shared</h2>
+      <p>Information is used to operate requested bot features, connect to exchanges, deliver alerts and reports, verify subscriptions or payments, respond to support requests, protect the service, and troubleshoot errors.</p>
+      <p>To provide those features, relevant information may be sent to Telegram, the exchanges and market-data services you use, payment-verification providers or public blockchain services, and hosting, database, or backup providers configured by the operator. Support messages may be delivered to the configured private Telegram support channel. Each provider handles information under its own terms and privacy practices.</p>
+    </section>
+    <section class="legal-section">
+      <h2>4. Exchange credentials and security</h2>
+      <p>The application encrypts exchange credentials at rest using Fernet when the operator has configured the required <code>ENCRYPTION_KEY</code>. If that key is not configured, credentials may be stored without that encryption. The operator should configure encryption before credentials are entered.</p>
+      <p>Encrypted credentials are only as secure as the key and systems that protect them. No internet-connected service can guarantee absolute security. Use exchange API keys with limited permissions and do not enable withdrawals for the bot.</p>
+    </section>
+    <section class="legal-section">
+      <h2>5. Retention and account controls</h2>
+      <p>Information is retained while needed to operate the service, maintain account and payment records, protect the service, and handle support. The bot provides these controls:</p>
+      <ul>
+        <li><code>/export_data</code> sends an account export of selected profile, settings, trade, alert, and audit data. It excludes raw exchange API secrets and may not include every internal record.</li>
+        <li><code>/revoke_keys</code> removes stored exchange credentials, stops trading, and revokes dashboard links.</li>
+        <li><code>/delete_account</code> requests deletion of operational account data from the active database.</li>
+      </ul>
+      <p>Deletion from the active database does not immediately erase copies already present in backups, server logs, Telegram, exchange systems, or other providers. Backups and provider records follow their own retention and rotation processes.</p>
+    </section>
+    <section class="legal-section">
+      <h2>6. Contact</h2>
+      <p>For a privacy question, data request, or support issue, message <a href="https://t.me/DUYSTradingBot">@DUYSTradingBot</a> and identify your request. Support messages may be stored and forwarded to the operator’s configured private support channel so the team can respond.</p>
+    </section>
+  </article>
+</section>
+{% endblock %}

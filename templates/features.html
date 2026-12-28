@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block description %}Explore DUYS Trading Bot features: trade controls, signals, risk settings, exchange security, and account alerts.{% endblock %}
+{% block content %}
+<section class="page-hero">
+  <div class="wrap">
+    <p class="eyebrow">Features</p>
+    <h1 class="section-heading">Useful controls, without another dashboard to babysit.</h1>
+    <p class="section-intro">DUYS brings trade management and account updates into Telegram. Choose which parts to automate and which decisions stay with you.</p>
+  </div>
+</section>
+<section class="page-content">
+  <div class="wrap">
+    <div class="card-grid">
+      <article class="info-card"><span class="card-kicker">01 · Execution</span><h2>Automatic or confirmed entries</h2><p>Choose automatic trading or require confirmation before an eligible entry is placed.</p></article>
+      <article class="info-card"><span class="card-kicker">02 · Signals</span><h2>Multiple signal inputs</h2><p>RSI, EMA, MACD, Bollinger Bands, volume, sentiment, and market data contribute to a confidence score.</p></article>
+      <article class="info-card"><span class="card-kicker">03 · Risk controls</span><h2>Configure exits</h2><p>Set take-profit and stop-loss targets as percentages or prices, and enable trailing stops where supported.</p></article>
+      <article class="info-card"><span class="card-kicker">04 · Positions</span><h2>Manage multiple symbols</h2><p>Track more than one symbol with separate position details and settings.</p></article>
+      <article class="info-card"><span class="card-kicker">05 · Notifications</span><h2>Alerts in Telegram</h2><p>Receive signal suggestions, custom price alerts, and scheduled trade summaries in your chat.</p></article>
+      <article class="info-card"><span class="card-kicker">06 · Account tools</span><h2>Review and manage data</h2><p>Export account information, revoke stored exchange credentials, or request account-data deletion through bot commands.</p></article>
+    </div>
+    <aside class="note"><strong>Trading risk:</strong> automated rules and signals can fail, execute at unexpected prices, or lose money. Use only amounts you can afford to lose and keep your own risk controls in place.</aside>
+    <p class="section-intro"><a href="/arbitrage">Learn how arbitrage scans are evaluated →</a></p>
+  </div>
+</section>
+{% endblock %}

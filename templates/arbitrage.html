@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block description %}How the DUYS arbitrage scanner compares cross-exchange and triangular spreads, fees, and transfer-cost estimates.{% endblock %}
+{% block content %}
+<section class="page-hero">
+  <div class="wrap">
+    <p class="eyebrow">Arbitrage scanner</p>
+    <h1 class="section-heading">Compare first.<br>Count the costs.</h1>
+    <p class="section-intro">The scanner checks cross-exchange spreads and triangular paths, factoring in costs before it sends an alert. An estimated spread is not a guaranteed trade or return.</p>
+  </div>
+</section>
+<section class="page-content">
+  <div class="wrap split-content">
+    <div class="content-copy">
+      <h2 class="section-heading">Two ways to look for a spread.</h2>
+      <ol class="number-list">
+        <li><span class="list-number">01</span><span><strong>Cross-exchange.</strong> Compare an available lower ask with a higher bid on another connected exchange. Fees and a transfer-cost buffer are considered.</span></li>
+        <li><span class="list-number">02</span><span><strong>Triangular.</strong> Evaluate three market pairs on one exchange, including fee deductions across each leg.</span></li>
+        <li><span class="list-number">03</span><span><strong>Token selection.</strong> Choose which assets to monitor through the bot's arbitrage controls.</span></li>
+      </ol>
+      <aside class="note">Prices, order-book depth, fees, network costs, and execution time can change between a scan and a trade. An alert is informational; verify the markets and costs yourself.</aside>
+    </div>
+    <div class="scan-card" aria-label="Illustrative arbitrage scan">
+      <div class="scan-heading">
+        <div><strong>Spread check</strong><small>HOW A SCAN IS EVALUATED</small></div>
+        <span class="example-label">Example</span>
+      </div>
+      <div class="scan-row"><span>Market pair</span><strong>Asset / Quote</strong></div>
+      <div class="scan-row"><span>Buy venue</span><strong>Lower available ask</strong></div>
+      <div class="scan-row"><span>Sell venue</span><strong>Higher available bid</strong></div>
+      <div class="scan-row"><span>Costs considered</span><strong>Trading fees + transfer buffer</strong></div>
+      <div class="scan-equation" aria-label="Gross spread minus fees and transfer cost equals estimated net spread">
+        <span><strong>Gross spread</strong>market difference</span><b>−</b>
+        <span><strong>Costs</strong>fees + buffer</span><b>=</b>
+        <span><strong>Net spread</strong>estimate only</span>
+      </div>
+      <p class="scan-disclaimer">Illustrative interface only. Spreads change quickly; execution, liquidity, and transfer costs affect results.</p>
+    </div>
+  </div>
+</section>
+{% endblock %}

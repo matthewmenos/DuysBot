@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block description %}Review the cryptocurrency exchanges supported by DUYS Trading Bot and learn how to protect exchange API credentials.{% endblock %}
+{% block content %}
+<section class="page-hero">
+  <div class="wrap">
+    <p class="eyebrow">Exchange connections</p>
+    <h1 class="section-heading">Bring your own exchange.</h1>
+    <p class="section-intro">Connect an account using its API credentials, then manage supported exchanges and trading preferences through Telegram.</p>
+  </div>
+</section>
+<section class="page-content">
+  <div class="wrap">
+    <h2 class="section-heading">Currently supported</h2>
+    <p class="section-intro">Availability and API behavior are controlled by each exchange and can change.</p>
+    <div class="exchange-list" aria-label="Supported exchanges">
+      <span class="exchange-chip">Binance</span><span class="exchange-chip">Bybit</span>
+      <span class="exchange-chip">OKX</span><span class="exchange-chip">MEXC</span>
+      <span class="exchange-chip">KuCoin</span><span class="exchange-chip">Coinbase</span>
+      <span class="exchange-chip">BingX</span><span class="exchange-chip">Gate.io</span>
+    </div>
+    <div class="card-grid" style="margin-top:34px">
+      <article class="info-card"><span class="card-kicker">Before connecting</span><h3>Limit API permissions</h3><p>Create a dedicated API key with only the permissions you need. Do not enable withdrawals for a trading integration.</p></article>
+      <article class="info-card"><span class="card-kicker">Keep it private</span><h3>Never share keys in public</h3><p>Enter credentials only through the bot's intended flow. Do not post keys in support chats, screenshots, or shared devices.</p></article>
+      <article class="info-card"><span class="card-kicker">You stay responsible</span><h3>Check the exchange account</h3><p>Review permissions, open orders, and account activity directly with your exchange. Its own terms and security controls also apply.</p></article>
+    </div>
+    <aside class="note">Credential encryption at rest depends on the operator configuring <code>ENCRYPTION_KEY</code>. Do not enter exchange credentials unless the service operator has configured it and you understand the associated risks.</aside>
+  </div>
+</section>
+{% endblock %}

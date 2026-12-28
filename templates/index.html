@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block description %}A practical crypto trading assistant for Telegram. Connect an exchange, choose your guardrails, and keep an eye on your positions.{% endblock %}
+{% block content %}
+<section class="home-hero">
+  <div class="wrap home-grid">
+    <div class="home-copy">
+      <p class="eyebrow">A trading assistant in Telegram</p>
+      <h1>Keep your strategy.<br><span>Lose the busywork.</span></h1>
+      <p class="home-lede">DUYS brings exchange connections, trade controls, and timely alerts into one Telegram bot. Set your guardrails, then choose when to let it act.</p>
+      <div class="home-actions">
+        <a class="button" href="https://t.me/DUYSTradingBot">Meet the bot <span aria-hidden="true">↗</span></a>
+        <a class="button button-secondary" href="/features">Explore features</a>
+      </div>
+      <p class="home-footnote">7-day trial · No payment card required</p>
+    </div>
+    <div class="hero-art" aria-label="Illustration of the DUYS trading robot">
+      <svg class="hero-bot" viewBox="0 0 360 330" role="img" aria-labelledby="robot-title robot-desc">
+        <title id="robot-title">DUYS robot assistant</title>
+        <desc id="robot-desc">A friendly, box-shaped robot with an orange face panel and small antenna.</desc>
+        <path d="M180 31v24" fill="none" stroke="#252521" stroke-width="7" stroke-linecap="round"/>
+        <circle cx="180" cy="24" r="10" fill="#bd603d" stroke="#252521" stroke-width="5"/>
+        <path d="M105 75a22 22 0 0 1 22-22h106a22 22 0 0 1 22 22v105a22 22 0 0 1-22 22H127a22 22 0 0 1-22-22V75Z" fill="#fffdf8" stroke="#252521" stroke-width="7"/>
+        <path d="M130 86a11 11 0 0 1 11-11h78a11 11 0 0 1 11 11v69a11 11 0 0 1-11 11h-78a11 11 0 0 1-11-11V86Z" fill="#bd603d"/>
+        <circle cx="157" cy="113" r="7" fill="#fffdf8"/><circle cx="203" cy="113" r="7" fill="#fffdf8"/>
+        <path d="M157 138c12 11 34 11 46 0" fill="none" stroke="#fffdf8" stroke-width="5" stroke-linecap="round"/>
+        <path d="M91 111H75a15 15 0 0 0-15 15v20a15 15 0 0 0 15 15h16M269 111h16a15 15 0 0 1 15 15v20a15 15 0 0 1-15 15h-16" fill="#e9e5db" stroke="#252521" stroke-width="7" stroke-linejoin="round"/>
+        <path d="M143 202v20M217 202v20" stroke="#252521" stroke-width="8" stroke-linecap="round"/>
+        <path d="M109 221a22 22 0 0 1 22-22h98a22 22 0 0 1 22 22v43a22 22 0 0 1-22 22h-98a22 22 0 0 1-22-22v-43Z" fill="#e9e5db" stroke="#252521" stroke-width="7"/>
+        <path d="M147 242h66M147 257h43" stroke="#797970" stroke-width="6" stroke-linecap="round"/>
+        <path d="M99 232H77a17 17 0 0 0-17 17v12a17 17 0 0 0 17 17h20M261 232h22a17 17 0 0 1 17 17v12a17 17 0 0 1-17 17h-20" fill="none" stroke="#252521" stroke-width="7" stroke-linecap="round"/>
+        <path d="M149 291v17M211 291v17M123 310h47M190 310h47" stroke="#252521" stroke-width="8" stroke-linecap="round"/>
+      </svg>
+      <aside class="bot-note">
+        <div class="bot-note-top">
+          <span class="bot-avatar" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <path d="M12 3v2M8 3h8M7 7h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+              <path d="M9 12h.01M15 12h.01M9 15h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="bot-note-label">Bot preview</span>
+        </div>
+        <strong>Your settings, your call.</strong>
+        <p>Review alerts or switch to confirmation mode before an order is placed.</p>
+      </aside>
+      <span class="art-caption">A little automation, with you in control</span>
+    </div>
+  </div>
+</section>
+
+<section class="facts" aria-label="At a glance">
+  <div class="wrap">
+    <ul class="fact-list">
+      <li><span class="fact-value">8</span><span class="fact-label">Supported exchanges</span></li>
+      <li><span class="fact-value">7 checks</span><span class="fact-label">Signal inputs</span></li>
+      <li><span class="fact-value">60 sec</span><span class="fact-label">Trading scan interval</span></li>
+      <li><span class="fact-value">24 / 7</span><span class="fact-label">Bot availability</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="home-section">
+  <div class="wrap">
+    <p class="eyebrow">A clearer way to work</p>
+    <h2 class="section-heading">One bot. Separate pages for the details.</h2>
+    <div class="home-card-grid">
+      <a class="home-card" href="/features">
+        <small>Tools & controls</small><h3>Trade with guardrails</h3>
+        <p>Explore signal handling, confirmations, exits, alerts, and account controls.</p>
+        <span class="card-link">Explore features ↗</span>
+      </a>
+      <a class="home-card" href="/arbitrage">
+        <small>Market scanning</small><h3>See how spreads are checked</h3>
+        <p>Learn how the scanner compares prices and accounts for fees.</p>
+        <span class="card-link">About arbitrage ↗</span>
+      </a>
+      <a class="home-card" href="/exchanges">
+        <small>Connections</small><h3>Bring your exchange</h3>
+        <p>Review supported services and sensible API-key precautions.</p>
+        <span class="card-link">View exchanges ↗</span>
+      </a>
+    </div>
+  </div>
+</section>
+
+<section class="home-cta">
+  <div class="wrap closing-card">
+    <div>
+      <p class="eyebrow">Ready when you are</p>
+      <h2 class="section-heading">Meet your new trading sidekick.</h2>
+      <p>Start a Telegram chat to see if DUYS fits the way you trade.</p>
+    </div>
+    <a class="button" href="https://t.me/DUYSTradingBot">Open Telegram <span aria-hidden="true">↗</span></a>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block description %}DUYS Trading Bot subscription plans and payment methods.{% endblock %}
+{% block content %}
+<section class="page-hero">
+  <div class="wrap">
+    <p class="eyebrow">Plans</p>
+    <h1 class="section-heading">Pick a pace that suits you.</h1>
+    <p class="section-intro">Start with a 7-day trial. No card required. Plan availability and payment instructions are shown in the bot.</p>
+  </div>
+</section>
+<section class="page-content">
+  <div class="wrap">
+    <div class="plans">
+      <article class="plan">
+        <span class="plan-name">Monthly</span><div class="plan-price"><sup>$</sup>12</div>
+        <p class="plan-period">per month</p>
+        <ul class="plan-list">
+          <li>All 8 exchanges</li><li>Auto and manual trading</li><li>Signal alerts</li>
+          <li>Arbitrage scanner</li><li>Daily PnL reports</li><li>Price alerts</li>
+        </ul>
+        <a class="button button-secondary" href="https://t.me/DUYSTradingBot">Choose in Telegram</a>
+      </article>
+      <article class="plan plan-featured">
+        <span class="plan-badge">Popular</span><span class="plan-name">Quarterly</span>
+        <div class="plan-price"><sup>$</sup>34</div>
+        <p class="plan-period">per 3 months · <span class="plan-save">Save $2</span></p>
+        <ul class="plan-list">
+          <li>Everything in Monthly</li><li>Multi-symbol trading</li><li>Trade confirmation mode</li>
+          <li>Trailing stop loss</li><li>Trade history export</li><li>Cross-exchange arbitrage</li>
+        </ul>
+        <a class="button" href="https://t.me/DUYSTradingBot">Choose in Telegram</a>
+      </article>
+      <article class="plan">
+        <span class="plan-name">Semi-annual</span><div class="plan-price"><sup>$</sup>65</div>
+        <p class="plan-period">per 6 months · <span class="plan-save">Save $7</span></p>
+        <ul class="plan-list">
+          <li>Everything in Quarterly</li><li>Triangular arbitrage</li><li>Token picker</li>
+          <li>Referral rewards</li><li>Priority support</li><li>Early feature access</li>
+        </ul>
+        <a class="button button-secondary" href="https://t.me/DUYSTradingBot">Choose in Telegram</a>
+      </article>
+    </div>
+    <div class="payment-list" aria-label="Payment methods">
+      <span class="payment-chip">Card</span><span class="payment-chip">Mobile Money</span>
+      <span class="payment-chip">Bank transfer</span><span class="payment-chip">USDT · Aptos</span>
+      <span class="payment-chip">USDT · TRON</span><span class="payment-chip">USDT · BSC</span>
+    </div>
+    <aside class="note">Confirm the exact amount, duration, network, and payment instructions shown by the bot before paying. Network and third-party processing fees may apply.</aside>
+  </div>
+</section>
+{% endblock %}

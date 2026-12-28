@@ -1,10 +1,16 @@
 """
 web_app.py - Flask web application for DUYS Bot dashboard and chart API.
 Routes:
-  GET  /                  - Landing page (index.html)
-  GET  /dashboard/<token> - Personal analytics dashboard (24h token)
+  GET  /                  - Home page
+  GET  /features           - Feature overview
+  GET  /arbitrage           - Arbitrage scanner details
+  GET  /exchanges           - Supported exchanges and credential guidance
+  GET  /pricing             - Subscription plans
+  GET  /privacy-policy      - Privacy policy
+  GET  /terms-of-operation  - Terms of operation
+  GET  /dashboard/<token>  - Personal analytics dashboard (24h token)
   GET  /api/analytics/<token> - JSON analytics data for dashboard charts
-  GET  /health            - JSON health check
+  GET  /health             - JSON health check
 """
 
 import os
@@ -14,10 +20,19 @@ import logging
 import time
 import threading
 from datetime import datetime, timedelta
-from flask import Flask, jsonify, send_from_directory, abort, render_template_string, request
+from flask import Flask, jsonify, abort, render_template, render_template_string, request
 
 logger = logging.getLogger(__name__)
-app = Flask(__name__, static_folder=".")
+app = Flask(__name__, static_folder="static")
+
+PUBLIC_PAGES = {
+    "features": ("features.html", "Features"),
+    "arbitrage": ("arbitrage.html", "Arbitrage"),
+    "exchanges": ("exchanges.html", "Exchanges"),
+    "pricing": ("pricing.html", "Pricing"),
+    "privacy-policy": ("privacy-policy.html", "Privacy policy"),
+    "terms-of-operation": ("terms-of-operation.html", "Terms of operation"),
+}
 
 # ── Simple in-process rate limiter ───────────────────────────────────────────
 # Tracks (ip, endpoint) → list of timestamps within the window.
@@ -57,10 +72,20 @@ def health():
 
 @app.route("/")
 def index():
-    try:
-        return send_from_directory(".", "index.html")
-    except Exception:
-        return "<h1>DUYS Trading Bot</h1><p>Web dashboard unavailable.</p>", 200
+    return render_template("index.html", current_page="home", page_title="Home")
+
+
+@app.route("/<page>")
+def public_page(page: str):
+    page_data = PUBLIC_PAGES.get(page)
+    if page_data is None:
+        abort(404)
+    template, title = page_data
+    return render_template(
+        template,
+        current_page=page,
+        page_title=title,
+    )
 
 
 # ── Analytics JSON API ─────────────────────────────────────────────────────────
