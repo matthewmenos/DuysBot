@@ -17,8 +17,7 @@
       <a class="brand" href="/" aria-label="DUYS Trading Bot home">
         <span class="brand-mark" aria-hidden="true">
           <svg width="23" height="23" viewBox="0 0 24 24" fill="none">
-            <path d="M12 3V5M9 3h6M7 8h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-            <path d="M9 12h.01M15 12h.01M9 15h6M3 11v4M21 11v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            <path d="M4 19V11M10 19V5M16 19v-7M22 19V8M3 19.5h19" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
           </svg>
         </span>
         <span class="brand-word"><span>DUYS</span> Trading</span>
@@ -34,7 +33,7 @@
         <a href="/arbitrage" {% if current_page == "arbitrage" %}aria-current="page"{% endif %}>Arbitrage</a>
         <a href="/exchanges" {% if current_page == "exchanges" %}aria-current="page"{% endif %}>Exchanges</a>
         <a href="/pricing" {% if current_page == "pricing" %}aria-current="page"{% endif %}>Pricing</a>
-        <a class="nav-start" href="https://t.me/DUYSTradingBot">Open the bot <span aria-hidden="true">↗</span></a>
+        <a class="nav-start" href="https://t.me/DUYSTradingBot">Open the bot</a>
       </nav>
     </div>
   </header>
@@ -48,8 +47,7 @@
       <a class="brand" href="/" aria-label="DUYS Trading Bot home">
         <span class="brand-mark" aria-hidden="true">
           <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
-            <path d="M12 3V5M9 3h6M7 8h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-            <path d="M9 12h.01M15 12h.01M9 15h6M3 11v4M21 11v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            <path d="M4 19V11M10 19V5M16 19v-7M22 19V8M3 19.5h19" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
           </svg>
         </span>
         <span class="brand-word"><span>DUYS</span> Trading</span>
@@ -60,7 +58,7 @@
         <a href="/privacy-policy">Privacy policy</a>
         <a href="/terms-of-operation">Terms of operation</a>
       </nav>
-      <span class="copyright">© 2026 DUYS Trading Bot</span>
+      <span class="copyright">© {{ current_year }} DUYS Trading Bot</span>
     </div>
   </footer>
 </body>

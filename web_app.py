@@ -27,6 +27,11 @@ logger = logging.getLogger(__name__)
 mimetypes.add_type("font/otf", ".otf")
 app = Flask(__name__, static_folder="static")
 
+@app.context_processor
+def inject_current_year():
+    return {"current_year": datetime.now().year}
+
+
 PUBLIC_PAGES = {
     "features": ("features.html", "Features"),
     "arbitrage": ("arbitrage.html", "Arbitrage"),
