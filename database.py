@@ -1811,9 +1811,13 @@ def update_dca_after_run(plan_id: int, amount_usdt: float, qty_bought: float):
             WHERE id=?
         """, (next_run, amount_usdt, qty_bought, plan_id))
 
-def set_dca_status(plan_id: int, status: str):
+def set_dca_status(user_id: int, plan_id: int, status: str) -> bool:
     with get_conn() as conn:
-        conn.execute("UPDATE dca_plans SET status=? WHERE id=?", (status, plan_id))
+        cursor = conn.execute(
+            "UPDATE dca_plans SET status=? WHERE id=? AND user_id=?",
+            (status, plan_id, user_id),
+        )
+    return cursor.rowcount > 0
 
 def get_dca_plan(plan_id: int) -> dict | None:
     with get_conn() as conn:

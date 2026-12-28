@@ -2043,17 +2043,23 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     elif data.startswith("dca_pause_"):
         plan_id = int(data.split("_")[-1])
-        set_dca_status(plan_id, "paused")
+        if not set_dca_status(uid, plan_id, "paused"):
+            await query.message.reply_text("That DCA plan is unavailable.")
+            return
         write_audit(uid, "dca_paused", {"plan_id": plan_id})
         await query.message.reply_text(f"⏸ DCA plan #{plan_id} paused.")
     elif data.startswith("dca_resume_"):
         plan_id = int(data.split("_")[-1])
-        set_dca_status(plan_id, "active")
+        if not set_dca_status(uid, plan_id, "active"):
+            await query.message.reply_text("That DCA plan is unavailable.")
+            return
         write_audit(uid, "dca_resumed", {"plan_id": plan_id})
         await query.message.reply_text(f"▶️ DCA plan #{plan_id} resumed.")
     elif data.startswith("dca_delete_"):
         plan_id = int(data.split("_")[-1])
-        set_dca_status(plan_id, "deleted")
+        if not set_dca_status(uid, plan_id, "deleted"):
+            await query.message.reply_text("That DCA plan is unavailable.")
+            return
         write_audit(uid, "dca_deleted", {"plan_id": plan_id})
         await query.message.reply_text(f"🗑 DCA plan #{plan_id} deleted.")
     elif data.startswith("dca_stats_"):

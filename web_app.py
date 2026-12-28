@@ -162,7 +162,7 @@ canvas{max-height:260px}
 <h1>⚡ DUYS Bot Dashboard</h1>
 <div id="root"><div class="loading">Loading your data…</div></div>
 <script>
-const TOKEN = "{{ token }}";
+const TOKEN = {{ token|tojson }};
 async function load() {
   const r = await fetch("/api/analytics/" + TOKEN);
   if (r.status === 403) {
@@ -279,9 +279,7 @@ def dashboard(token: str):
         abort(429)
     user_info = get_webdash_token_user(token)
     if not user_info:
-        return render_template_string(
-            DASHBOARD_HTML.replace("{{ token }}", token)
-        ), 200
+        return render_template_string(DASHBOARD_HTML, token=token), 200
     return render_template_string(DASHBOARD_HTML, token=token)
 
 
