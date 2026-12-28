@@ -46,7 +46,7 @@ Plans are **fully configurable via env vars** — no code changes needed (`PLAN_
 ## Quick Start
 
 ### Prerequisites
-- Python 3.13+
+- Python 3.13 (3.13.x recommended; Python 3.14 is not supported by the bundled PostgreSQL binary)
 - A Telegram bot token from [@BotFather](https://t.me/BotFather)
 - API keys from at least one exchange
 - A Linux VPS with a public IP (for TradingView webhooks)

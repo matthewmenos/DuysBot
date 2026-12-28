@@ -138,6 +138,12 @@ def init_db():
             created_at   TEXT DEFAULT CURRENT_TIMESTAMP
         );
 
+        CREATE TABLE IF NOT EXISTS referral_codes (
+            user_id   BIGINT PRIMARY KEY,
+            code      TEXT NOT NULL UNIQUE,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
         CREATE TABLE IF NOT EXISTS user_settings (
             user_id              BIGINT PRIMARY KEY,
             take_profit          REAL    DEFAULT 2.0,
@@ -155,6 +161,12 @@ def init_db():
             signal_suggestions   INTEGER DEFAULT 1,
             multi_symbols        TEXT    DEFAULT NULL,
             trade_mode           TEXT    DEFAULT 'auto',
+            trading_kill_switch  INTEGER DEFAULT 0,
+            max_total_exposure_usdt REAL DEFAULT 0,
+            max_symbol_exposure_usdt REAL DEFAULT 0,
+            risk_pct_per_trade REAL DEFAULT 1.0,
+            max_daily_drawdown_pct REAL DEFAULT 0,
+            max_peak_drawdown_pct REAL DEFAULT 0,
             arb_alerts           INTEGER DEFAULT 1,
             arb_enabled          INTEGER DEFAULT 1,
             arb_symbols          TEXT    DEFAULT NULL
@@ -280,6 +292,7 @@ def init_db():
             sl_mode          TEXT,
             trailing_stop    INTEGER,
             trade_mode       TEXT,
+            version              INTEGER DEFAULT 1,
             is_public        INTEGER DEFAULT 1,
             subscriber_count INTEGER DEFAULT 0,
             created_at       TEXT DEFAULT CURRENT_TIMESTAMP
@@ -329,6 +342,44 @@ def init_db():
             value_json TEXT NOT NULL,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
+
+        CREATE TABLE IF NOT EXISTS signal_history (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id           BIGINT NOT NULL,
+            symbol            TEXT,
+            action            TEXT,
+            confidence        INTEGER,
+            reason            TEXT,
+            resulted_in_trade INTEGER DEFAULT 0,
+            outcome_pnl       REAL DEFAULT NULL,
+            created_at        TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS onboarding_state (
+            user_id    BIGINT PRIMARY KEY,
+            step       TEXT DEFAULT 'exchange',
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS order_intents (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            intent_key       TEXT UNIQUE,
+            user_id          BIGINT,
+            symbol           TEXT,
+            side             TEXT,
+            amount           REAL,
+            exchange         TEXT,
+            status           TEXT DEFAULT 'pending',
+            exchange_order_id TEXT,
+            error_text       TEXT,
+            created_at       TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at       TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version TEXT PRIMARY KEY,
+            applied_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
         """)
 
                 # ── Migrate existing databases — add columns added in later versions ──
@@ -374,6 +425,13 @@ def init_db():
             "ALTER TABLE user_settings ADD COLUMN report_hour INTEGER DEFAULT 8",
             "ALTER TABLE user_settings ADD COLUMN last_report_date TEXT DEFAULT NULL",
             "ALTER TABLE user_settings ADD COLUMN trade_mode TEXT DEFAULT 'auto'",
+            "ALTER TABLE user_settings ADD COLUMN trading_kill_switch INTEGER DEFAULT 0",
+            "ALTER TABLE user_settings ADD COLUMN max_total_exposure_usdt REAL DEFAULT 0",
+            "ALTER TABLE user_settings ADD COLUMN max_symbol_exposure_usdt REAL DEFAULT 0",
+            "ALTER TABLE user_settings ADD COLUMN risk_pct_per_trade REAL DEFAULT 1.0",
+            "ALTER TABLE user_settings ADD COLUMN max_daily_drawdown_pct REAL DEFAULT 0",
+            "ALTER TABLE user_settings ADD COLUMN max_peak_drawdown_pct REAL DEFAULT 0",
+            "ALTER TABLE strategies ADD COLUMN version INTEGER DEFAULT 1",
             "ALTER TABLE users ADD COLUMN tz_offset INTEGER DEFAULT 0",
             # Reset exchange to '' ONLY for users who have no API key stored
             # and whose exchange is still the old 'binance' default
@@ -420,12 +478,21 @@ def init_db():
             try:
                 conn.execute(sql)
                 conn.commit()  # isolate each migration so a failure can't abort the rest
-            except Exception:
+            except Exception as exc:
                 try:
                     conn.rollback()
                 except Exception:
                     pass
-                pass  # already exists — safe to ignore
+                text = str(exc).lower()
+                if any(marker in text for marker in (
+                    "already exists",
+                    "duplicate column",
+                )):
+                    continue
+                raise RuntimeError(f"Schema migration failed: {sql}") from exc
+
+    from migration_runner import run_migrations
+    run_migrations()
 
     # Verify the schema actually bootstrapped (fail fast with a clear
     # error instead of silently running against an empty database).
@@ -555,6 +622,12 @@ _SETTINGS_DEFAULTS = {
     "signal_suggestions":1,
     "multi_symbols":     None,
     "trade_mode":        "auto",
+    "trading_kill_switch": 0,
+    "max_total_exposure_usdt": 0.0,
+    "max_symbol_exposure_usdt": 0.0,
+    "risk_pct_per_trade": 1.0,
+    "max_daily_drawdown_pct": 0.0,
+    "max_peak_drawdown_pct": 0.0,
     "arb_alerts":        1,    # 1 = background arb scan + auto-alerts ON
     "arb_enabled":       1,    # 1 = arbitrage feature enabled for this user
     "arb_symbols":       None, # JSON list of symbols user wants scanned, None = defaults,
@@ -594,6 +667,10 @@ def update_setting(user_id: int, key: str, value):
         "signal_suggestions", "multi_symbols", "trade_mode",
         "arb_alerts", "arb_enabled", "arb_symbols",
         "paper_mode", "paper_balance", "paper_start_balance",
+        "trading_kill_switch", "max_total_exposure_usdt",
+        "max_symbol_exposure_usdt",
+        "risk_pct_per_trade", "max_daily_drawdown_pct",
+        "max_peak_drawdown_pct",
     }
     # Keys where auditing every write would be noisy (balances, timestamps)
     _no_audit = {"paper_balance", "last_report_date", "paper_start_balance"}
@@ -616,6 +693,16 @@ def update_setting(user_id: int, key: str, value):
         if not (1.0 <= v <= 1_000_000):
             raise ValueError(f"trade_amount must be between 1 and 1,000,000, got {v}")
         value = v
+    elif key in {"max_total_exposure_usdt", "max_symbol_exposure_usdt"}:
+        v = float(value)
+        if not (0.0 <= v <= 100_000_000):
+            raise ValueError(f"{key} must be between 0 and 100000000, got {v}")
+        value = v
+    elif key in {"risk_pct_per_trade", "max_daily_drawdown_pct", "max_peak_drawdown_pct"}:
+        v = float(value)
+        if not (0.0 <= v <= 100.0):
+            raise ValueError(f"{key} must be between 0 and 100, got {v}")
+        value = v
     elif key == "trailing_stop_pct":
         v = float(value)
         if not (0.01 <= v <= 50):
@@ -634,6 +721,54 @@ def update_setting(user_id: int, key: str, value):
 
 
 # ── Trade helpers ─────────────────────────────────────────────────────────────
+
+def create_order_intent(intent_key: str, user_id: int, symbol: str, side: str,
+                        amount: float, exchange: str) -> dict | None:
+    """Create a durable order intent. Returns None if the key already exists."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id, status, exchange_order_id FROM order_intents WHERE intent_key=?",
+            (intent_key,),
+        ).fetchone()
+        if row:
+            return None
+        conn.execute(
+            """
+            INSERT INTO order_intents
+                (intent_key, user_id, symbol, side, amount, exchange, status)
+            VALUES (?, ?, ?, ?, ?, ?, 'pending')
+            """,
+            (intent_key, user_id, symbol, side, amount, exchange),
+        )
+        row = conn.execute(
+            "SELECT id, status, exchange_order_id FROM order_intents WHERE intent_key=?",
+            (intent_key,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def update_order_intent(intent_key: str, status: str,
+                        exchange_order_id: str = "", error_text: str = "") -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE order_intents
+            SET status=?, exchange_order_id=?, error_text=?,
+                updated_at=CURRENT_TIMESTAMP
+            WHERE intent_key=?
+            """,
+            (status, exchange_order_id or None, error_text or None, intent_key),
+        )
+
+
+def get_pending_order_intents() -> list:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM order_intents WHERE status IN ('pending','placed') "
+            "ORDER BY created_at ASC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
 
 def open_trade(user_id, symbol, side, entry_price, amount, exchange, order_id, signal):
     with get_conn() as conn:
@@ -911,6 +1046,19 @@ def get_pending_crypto_payments():
             WHERE status='pending'
             ORDER BY created_at ASC
         """).fetchall()
+
+
+def reject_crypto_payment(tx_hash: str, reason: str = "") -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            UPDATE crypto_payments
+            SET status='rejected', confirmed_at=NULL, expiry=?
+            WHERE tx_hash=? AND status='pending'
+            """,
+            (reason or None, tx_hash),
+        )
+    return cur.rowcount > 0
 
 
 def get_crypto_payment_history(user_id: int):
@@ -1754,14 +1902,12 @@ def update_grid_profit(plan_id: int, profit_delta: float):
 
 def publish_strategy(user_id: int, name: str, description: str, settings: dict) -> int:
     with get_conn() as conn:
-        # Replace any existing strategy for this user
-        conn.execute("DELETE FROM strategies WHERE user_id=?", (user_id,))
-        return conn.execute("""
-            INSERT INTO strategies
-                (user_id, name, description, symbol, multi_symbols,
-                 take_profit, stop_loss, tp_mode, sl_mode, trailing_stop, trade_mode)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
-        """, (
+        existing = conn.execute(
+            "SELECT id, version FROM strategies WHERE user_id=?",
+            (user_id,),
+        ).fetchone()
+        version = int(existing["version"] or 1) + 1 if existing else 1
+        values = (
             user_id, name, description,
             settings.get("symbol", "BTC/USDT"),
             settings.get("multi_symbols"),
@@ -1771,7 +1917,27 @@ def publish_strategy(user_id: int, name: str, description: str, settings: dict) 
             settings.get("sl_mode", "pct"),
             settings.get("trailing_stop", 0),
             settings.get("trade_mode", "auto"),
-        )).fetchone()["id"]
+        )
+        if existing:
+            conn.execute("""
+                UPDATE strategies
+                SET name=?, description=?, symbol=?, multi_symbols=?,
+                    take_profit=?, stop_loss=?, tp_mode=?, sl_mode=?,
+                    trailing_stop=?, trade_mode=?, version=?
+                WHERE id=?
+            """, (
+                values[1], values[2], values[3], values[4],
+                values[5], values[6], values[7], values[8],
+                values[9], values[10], version, existing["id"],
+            ))
+            return existing["id"]
+        row = conn.execute("""
+            INSERT INTO strategies
+                (user_id, name, description, symbol, multi_symbols,
+                 take_profit, stop_loss, tp_mode, sl_mode, trailing_stop, trade_mode, version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+        """, values + (version,))
+        return row.fetchone()["id"]
 
 def get_strategies(limit: int = 20, offset: int = 0) -> list:
     with get_conn() as conn:
@@ -1897,6 +2063,108 @@ def get_webdash_token_user(token: str) -> dict | None:
             WHERE wt.token=? AND wt.expires_at > ?
         """, (token, now)).fetchone()
     return dict(row) if row else None
+
+
+def revoke_webdash_token(user_id: int) -> int:
+    with get_conn() as conn:
+        return conn.execute(
+            "DELETE FROM webdash_tokens WHERE user_id=?",
+            (user_id,),
+        ).rowcount
+
+
+def delete_exchange_credentials(user_id: int) -> int:
+    with get_conn() as conn:
+        rowcount = conn.execute(
+            "DELETE FROM exchange_creds WHERE user_id=?",
+            (user_id,),
+        ).rowcount
+        conn.execute(
+            "UPDATE users SET exchange='', api_key='', api_secret='', api_pass='' WHERE user_id=?",
+            (user_id,),
+        )
+        conn.execute("UPDATE user_settings SET trading_on=0 WHERE user_id=?", (user_id,))
+    write_audit(user_id, "exchange_credentials_deleted", {"count": rowcount})
+    return rowcount
+
+
+def export_user_data(user_id: int) -> dict:
+    """Return a portable JSON-safe snapshot excluding raw API secrets."""
+    with get_conn() as conn:
+        user = conn.execute(
+            "SELECT user_id, username, granted, is_admin, exchange, sub_expiry, "
+            "trial_used, tz_offset, created_at FROM users WHERE user_id=?",
+            (user_id,),
+        ).fetchone()
+        settings = conn.execute(
+            "SELECT * FROM user_settings WHERE user_id=?", (user_id,)
+        ).fetchone()
+        trades = conn.execute(
+            "SELECT * FROM trades WHERE user_id=? ORDER BY opened_at DESC",
+            (user_id,),
+        ).fetchall()
+        alerts = conn.execute(
+            "SELECT * FROM price_alerts WHERE user_id=?", (user_id,)
+        ).fetchall()
+        audit = conn.execute(
+            "SELECT event_type, details, created_at FROM audit_log "
+            "WHERE user_id=? ORDER BY created_at DESC",
+            (user_id,),
+        ).fetchall()
+    return {
+        "user": dict(user) if user else {},
+        "settings": dict(settings) if settings else {},
+        "trades": [dict(row) for row in trades],
+        "alerts": [dict(row) for row in alerts],
+        "audit": [dict(row) for row in audit],
+    }
+
+
+def delete_account_data(user_id: int) -> None:
+    """Delete user-owned operational data; preserve no raw credentials."""
+    tables = [
+        "exchange_creds", "trades", "paper_trades", "price_alerts",
+        "trade_confirmations", "support_messages", "referrals",
+        "crypto_payments", "subscriptions", "dca_plans", "grid_plans",
+        "smart_orders", "smart_order_legs", "strategy_subscriptions",
+        "audit_log", "webdash_tokens", "signal_history", "onboarding_state",
+        "referral_codes", "webhook_logs",
+    ]
+    with get_conn() as conn:
+        try:
+            conn.execute(
+                "DELETE FROM smart_order_legs WHERE smart_order_id IN "
+                "(SELECT id FROM smart_orders WHERE user_id=?)",
+                (user_id,),
+            )
+        except Exception:
+            pass
+        try:
+            conn.execute(
+                "DELETE FROM grid_orders WHERE plan_id IN "
+                "(SELECT id FROM grid_plans WHERE user_id=?)",
+                (user_id,),
+            )
+        except Exception:
+            pass
+        for table in tables:
+            try:
+                conn.execute(
+                    f"DELETE FROM {table} WHERE "
+                    + ("subscriber_id" if table == "strategy_subscriptions" else "user_id")
+                    + "=?",
+                    (user_id,),
+                )
+            except Exception:
+                pass
+        conn.execute(
+            "DELETE FROM users WHERE user_id=?",
+            (user_id,),
+        )
+        conn.execute(
+            "DELETE FROM user_settings WHERE user_id=?",
+            (user_id,),
+        )
 
 
 # ── Analytics helpers ─────────────────────────────────────────────────────────

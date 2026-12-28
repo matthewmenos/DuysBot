@@ -45,7 +45,12 @@ def _check_rate_limit(key: str) -> bool:
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "ts": datetime.utcnow().isoformat()})
+    from metrics import snapshot
+    return jsonify({
+        "status": "ok",
+        "ts": datetime.utcnow().isoformat(),
+        "metrics": snapshot(),
+    })
 
 
 # ── Landing page ──────────────────────────────────────────────────────────────

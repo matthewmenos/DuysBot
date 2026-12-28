@@ -195,6 +195,15 @@ ARB_FEE_DEFAULT  = float(os.getenv("ARB_FEE_DEFAULT",  "0.001"))
 # Halt ALL new auto-trades for a user if their daily loss exceeds this percent.
 # Set to 0 to disable. Example: 5.0 = stop trading after -5% daily drawdown.
 MAX_DAILY_LOSS_PCT = float(os.getenv("MAX_DAILY_LOSS_PCT", "5.0"))
+GLOBAL_TRADING_ENABLED = os.getenv("GLOBAL_TRADING_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+BACKUP_ENCRYPTION_KEY = os.getenv("BACKUP_ENCRYPTION_KEY", "").strip()
+BACKUP_BUCKET = os.getenv("BACKUP_BUCKET", "").strip()
+BACKUP_REGION = os.getenv("BACKUP_REGION", "").strip()
+BACKUP_ENDPOINT = os.getenv("BACKUP_ENDPOINT", "").strip()
+BACKUP_ACCESS_KEY_ID = os.getenv("BACKUP_ACCESS_KEY_ID", "").strip()
+BACKUP_SECRET_ACCESS_KEY = os.getenv("BACKUP_SECRET_ACCESS_KEY", "").strip()
+REQUIRE_WEBHOOK_SIGNATURE = os.getenv("REQUIRE_WEBHOOK_SIGNATURE", "1").strip().lower() not in {"0", "false", "no", "off"}
+BACKUP_RESTORE_DATABASE_URL = os.getenv("BACKUP_RESTORE_DATABASE_URL", "").strip()
 
 # Paper trading defaults
 PAPER_DEFAULT_BALANCE = float(os.getenv("PAPER_DEFAULT_BALANCE","1000.0"))

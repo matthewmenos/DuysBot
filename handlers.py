@@ -3,6 +3,7 @@ handlers.py - All Telegram command and callback handlers
 """
 
 import logging
+import asyncio
 import ccxt
 import re
 from datetime import datetime
@@ -28,6 +29,9 @@ from database import (
     get_multi_symbols, set_multi_symbols,
     get_daily_pnl, get_weekly_pnl,
     get_pending_confirmation, resolve_trade_confirmation,
+    revoke_webdash_token, delete_exchange_credentials, export_user_data,
+    delete_account_data,
+    get_pending_crypto_payments, reject_crypto_payment,
 )
 from crypto_payment import verify_usdt_tx, get_payment_instructions, PLAN_PRICES_USDT
 from config import TRONGRID_API_KEY, BSCSCAN_API_KEY, PLAN_PRICES
@@ -441,6 +445,7 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
     suggestions_on = bool(s.get("signal_suggestions", 1))
     arb_alerts_on  = bool(s.get("arb_alerts", 1))
     multi_syms    = get_multi_symbols(uid)
+    kill_switch_on = bool(s.get("trading_kill_switch", 0))
 
     keyboard = [
         [InlineKeyboardButton("🔑 Connect Exchange",       callback_data="set_exchange")],
@@ -462,6 +467,12 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )],
         [InlineKeyboardButton("💵 Trade Amount",           callback_data="set_amount"),
          InlineKeyboardButton("🪙 Symbol(s)",              callback_data="set_symbol")],
+        [InlineKeyboardButton(
+            f"🛑 Per-User Kill Switch {'ON' if kill_switch_on else 'OFF'}",
+            callback_data="toggle_trading_kill_switch"
+        ),
+         InlineKeyboardButton("📏 Exposure Limits", callback_data="set_exposure_limits")],
+        [InlineKeyboardButton("⚖️ Risk & Drawdown", callback_data="set_risk_limits")],
         [InlineKeyboardButton(
             f"✅ Confirm Trades" if confirm_on else "⬜ Confirm Trades",
             callback_data="toggle_confirm"
@@ -508,6 +519,12 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Exchange:          <code>{label}</code>\n"
         f"Symbol(s):         <code>{multi_sym_display}</code>\n"
         f"Trade Amount:      <code>{s['trade_amount']} USDT</code>\n"
+        f"Total Exposure:    <code>{'Unlimited' if float(s.get('max_total_exposure_usdt',0) or 0)==0 else str(s.get('max_total_exposure_usdt'))+' USDT'}</code>\n"
+        f"Symbol Exposure:   <code>{'Unlimited' if float(s.get('max_symbol_exposure_usdt',0) or 0)==0 else str(s.get('max_symbol_exposure_usdt'))+' USDT'}</code>\n"
+        f"Kill Switch:       <code>{'ON 🛑' if kill_switch_on else 'OFF ✅'}</code>\n"
+        f"Risk / Trade:      <code>{float(s.get('risk_pct_per_trade',0) or 0):.2f}%</code>\n"
+        f"Daily Drawdown:    <code>{float(s.get('max_daily_drawdown_pct',0) or 0):.2f}%</code>\n"
+        f"Peak Drawdown:     <code>{float(s.get('max_peak_drawdown_pct',0) or 0):.2f}%</code>\n"
         f"Take Profit:       <code>{s['take_profit']}{'%' if s.get('tp_mode','pct')=='pct' else ' USDT (fixed price)'}</code>\n"
         f"Stop Loss:         <code>{s['stop_loss']}{'%' if s.get('sl_mode','pct')=='pct' else ' USDT (fixed price)'}</code>\n"
         f"Confirm Trades:    <code>{'ON ✅' if confirm_on else 'OFF ⬜'}</code>\n"
@@ -818,6 +835,41 @@ async def _send_support_message(context, uid: int, username: str, msg: str):
 
 
 # ── /grant (admin only) ───────────────────────────────────────────────────────
+
+async def payments_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        await update.effective_message.reply_text("🚫 Admin only.")
+        return
+    pending = get_pending_crypto_payments()
+    if not pending:
+        await update.effective_message.reply_text("✅ No pending crypto payments.")
+        return
+    lines = ["💳 <b>Pending Crypto Payments</b>\n"]
+    keyboard = []
+    for payment in pending[:20]:
+        tx = payment["tx_hash"]
+        lines.append(
+            f"• <code>{payment['user_id']}</code> — "
+            f"${float(payment['amount_usdt'] or 0):.2f} — "
+            f"{payment['months']}mo — <code>{str(tx)[:16]}…</code>"
+        )
+        keyboard.append([
+            InlineKeyboardButton(
+                f"Reject {str(tx)[:8]}",
+                callback_data=f"payment_reject_{tx}",
+            ),
+            InlineKeyboardButton(
+                f"Confirm {str(tx)[:8]}",
+                callback_data=f"payment_confirm_{tx}",
+            ),
+        ])
+    await update.effective_message.reply_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode=ParseMode.HTML,
+    )
+
 
 async def grant(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -1264,8 +1316,13 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode=ParseMode.HTML
             )
             sent += 1
-        except Exception:
+        except Exception as exc:
             failed += 1
+            retry_after = getattr(exc, "retry_after", None)
+            if retry_after:
+                await asyncio.sleep(min(float(retry_after), 60))
+        if sent and sent % 20 == 0:
+            await asyncio.sleep(1.0)
 
     await msg.edit_text(
         f"✅ Broadcast complete.\n\nSent: <code>{sent}</code>  Failed: <code>{failed}</code>",
@@ -1623,6 +1680,47 @@ async def timezone_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode=ParseMode.HTML
     )
 
+# ── Privacy and credential controls ──────────────────────────────────────────
+
+async def privacy_export_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Send a JSON-safe account export and revoke stale dashboard links."""
+    uid = update.effective_user.id
+    import json
+    import io
+    data = export_user_data(uid)
+    payload = json.dumps(data, default=str, ensure_ascii=False, indent=2).encode()
+    await update.effective_message.reply_document(
+        document=io.BytesIO(payload),
+        filename=f"duysbot-export-{uid}.json",
+        caption="🔒 Your account export (API secrets excluded).",
+    )
+
+
+async def revoke_credentials_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    count = delete_exchange_credentials(uid)
+    revoke_webdash_token(uid)
+    await update.effective_message.reply_text(
+        f"✅ Removed <b>{count}</b> stored exchange credential(s), stopped trading, "
+        "and revoked dashboard links.",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def delete_account_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    keyboard = [[
+        InlineKeyboardButton("🗑 Confirm account deletion", callback_data="privacy_delete_confirm"),
+        InlineKeyboardButton("Cancel", callback_data="privacy_delete_cancel"),
+    ]]
+    await update.effective_message.reply_text(
+        "⚠️ <b>Delete your account data?</b>\n\n"
+        "This removes trades, settings, credentials, alerts, subscriptions, "
+        "and audit history. This cannot be undone.",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode=ParseMode.HTML,
+    )
+
 # ── /help ─────────────────────────────────────────────────────────────────────
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1820,6 +1918,40 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     uid  = query.from_user.id
     data = query.data
+
+    if data == "privacy_delete_confirm":
+        delete_account_data(uid)
+        await query.message.reply_text(
+            "✅ Account data deleted. Exchange credentials and dashboard links are gone.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    if data == "privacy_delete_cancel":
+        await query.message.reply_text("Account deletion cancelled.")
+        return
+    if data.startswith("payment_reject_"):
+        if not is_admin(uid):
+            await query.answer("Admin only.", show_alert=True)
+            return
+        tx_hash = data[len("payment_reject_"):]
+        reject_crypto_payment(tx_hash)
+        await query.message.reply_text(
+            f"Rejected payment <code>{tx_hash[:16]}…</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    if data.startswith("payment_confirm_"):
+        if not is_admin(uid):
+            await query.answer("Admin only.", show_alert=True)
+            return
+        tx_hash = data[len("payment_confirm_"):]
+        expiry = confirm_crypto_payment(tx_hash)
+        await query.message.reply_text(
+            f"Confirmed payment <code>{tx_hash[:16]}…</code>"
+            + (f" — expires <code>{expiry}</code>" if expiry else " (no pending record found)"),
+            parse_mode=ParseMode.HTML,
+        )
+        return
 
     if data == "subscribe":
         # Show full payment modal: trial (if available) + all crypto networks
@@ -2196,6 +2328,33 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.HTML
         )
 
+    elif data == "toggle_trading_kill_switch":
+        s = get_settings(uid)
+        new = 0 if bool(s.get("trading_kill_switch", 0)) else 1
+        update_setting(uid, "trading_kill_switch", new)
+        await query.message.reply_text(
+            "🛑 <b>Per-user kill switch ON</b>\nNo new live trades will be placed."
+            if new else
+            "✅ <b>Per-user kill switch OFF</b>\nLive trading may resume.",
+            parse_mode=ParseMode.HTML,
+        )
+
+    elif data == "set_exposure_limits":
+        PENDING_INPUT[uid] = {"field": "max_total_exposure_usdt"}
+        await query.message.reply_text(
+            "📏 Enter your maximum total open exposure in USDT.\n"
+            "Example: <code>500</code>. Enter <code>0</code> for unlimited.",
+            parse_mode=ParseMode.HTML,
+        )
+
+    elif data == "set_risk_limits":
+        PENDING_INPUT[uid] = {"field": "risk_pct_per_trade"}
+        await query.message.reply_text(
+            "⚖️ Enter risk per trade as a percent of account equity.\n"
+            "Example: <code>1</code> means 1%. Enter <code>0</code> to disable.",
+            parse_mode=ParseMode.HTML,
+        )
+
     elif data == "set_tp":
         s    = get_settings(uid)
         mode = s.get("tp_mode", "pct")
@@ -2361,8 +2520,28 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             exch          = get_exchange(user["exchange"], user["api_key"], user["api_secret"], user["api_pass"])
             ticker        = fetch_ticker(exch, s["symbol"])
             current_price = ticker["last"]
-            usdt_bal      = fetch_usdt_balance(exch)
             trade_amount  = s["trade_amount"]
+            if bool(s.get("paper_mode", 0)):
+                from database import get_paper_balance
+            usdt_bal      = (
+                get_paper_balance(uid)
+                if bool(s.get("paper_mode", 0))
+                else fetch_usdt_balance(exch)
+            )
+
+            from trading_safety import trade_safety_error
+            safety_error = trade_safety_error(
+                s,
+                [dict(t) for t in get_open_trades(uid)],
+                s["symbol"],
+                trade_amount,
+            )
+            if safety_error:
+                await query.message.reply_text(
+                    f"🛑 <b>Trade blocked</b>\n\n{safety_error}",
+                    parse_mode="HTML",
+                )
+                return
 
             if trade_amount > usdt_bal:
                 await query.message.reply_text(
@@ -2376,6 +2555,32 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             from exchange import place_market_order
             from database import open_trade as db_open_trade
             from logger_setup import log_trade_open
+            if bool(s.get("paper_mode", 0)):
+                from exchange import place_paper_order
+                from database import open_paper_trade_atomic, get_paper_balance
+                paper_balance = get_paper_balance(uid)
+                if paper_balance < trade_amount:
+                    await query.message.reply_text(
+                        f"⚠️ Paper balance insufficient (<code>${paper_balance:.2f}</code>).",
+                        parse_mode="HTML",
+                    )
+                    return
+                order = place_paper_order(
+                    s["symbol"], "buy", trade_amount, current_price
+                )
+                open_paper_trade_atomic(
+                    uid, s["symbol"], "buy", current_price, trade_amount
+                )
+                order_id = str(order.get("id", "paper"))
+                await query.message.reply_text(
+                    f"🧪 <b>PAPER Manual Buy Executed</b>\n\n"
+                    f"Symbol: <code>{s['symbol']}</code>\n"
+                    f"Price: <code>${current_price:,.6f}</code>\n"
+                    f"Amount: <code>${trade_amount:.2f}</code>",
+                    parse_mode="HTML",
+                )
+                return
+
             order    = place_market_order(exch, s["symbol"], "buy", trade_amount)
             order_id = str(order.get("id", "manual"))
             db_open_trade(uid, s["symbol"], "buy", current_price, trade_amount,
@@ -2775,7 +2980,80 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     field = pi["field"]
 
-    if field == "take_profit":
+    if field == "risk_pct_per_trade":
+        try:
+            val = float(text.replace(",", "").strip())
+            if not 0 <= val <= 100:
+                raise ValueError
+            update_setting(uid, "risk_pct_per_trade", val)
+            PENDING_INPUT[uid] = {"field": "max_daily_drawdown_pct"}
+            await update.effective_message.reply_text(
+                f"✅ Risk per trade set to <code>{val:.2f}%</code>.\n\n"
+                "Enter maximum daily drawdown %. Enter <code>0</code> to disable.",
+                parse_mode=ParseMode.HTML,
+            )
+        except ValueError:
+            await update.effective_message.reply_text("❌ Please enter a valid percentage.")
+
+    elif field == "max_daily_drawdown_pct":
+        try:
+            val = float(text.replace(",", "").strip())
+            if not 0 <= val <= 100:
+                raise ValueError
+            update_setting(uid, "max_daily_drawdown_pct", val)
+            PENDING_INPUT[uid] = {"field": "max_peak_drawdown_pct"}
+            await update.effective_message.reply_text(
+                f"✅ Daily drawdown limit set to <code>{val:.2f}%</code>.\n\n"
+                "Enter maximum peak drawdown %. Enter <code>0</code> to disable.",
+                parse_mode=ParseMode.HTML,
+            )
+        except ValueError:
+            await update.effective_message.reply_text("❌ Please enter a valid percentage.")
+
+    elif field == "max_peak_drawdown_pct":
+        try:
+            val = float(text.replace(",", "").strip())
+            if not 0 <= val <= 100:
+                raise ValueError
+            update_setting(uid, "max_peak_drawdown_pct", val)
+            del PENDING_INPUT[uid]
+            await update.effective_message.reply_text(
+                f"✅ Peak drawdown limit set to <code>{val:.2f}%</code>",
+                parse_mode=ParseMode.HTML,
+            )
+        except ValueError:
+            await update.effective_message.reply_text("❌ Please enter a valid percentage.")
+
+    elif field == "max_total_exposure_usdt":
+        try:
+            val = float(text.replace(",", "").strip())
+            if val < 0:
+                raise ValueError
+            update_setting(uid, "max_total_exposure_usdt", val)
+            PENDING_INPUT[uid] = {"field": "max_symbol_exposure_usdt"}
+            await update.effective_message.reply_text(
+                f"✅ Total exposure limit set to <code>{val:.2f} USDT</code>.\n\n"
+                "Now enter your maximum exposure per symbol. Enter <code>0</code> for unlimited.",
+                parse_mode=ParseMode.HTML,
+            )
+        except ValueError:
+            await update.effective_message.reply_text("❌ Please enter a valid non-negative number.")
+
+    elif field == "max_symbol_exposure_usdt":
+        try:
+            val = float(text.replace(",", "").strip())
+            if val < 0:
+                raise ValueError
+            update_setting(uid, "max_symbol_exposure_usdt", val)
+            del PENDING_INPUT[uid]
+            await update.effective_message.reply_text(
+                f"✅ Per-symbol exposure limit set to <code>{val:.2f} USDT</code>",
+                parse_mode=ParseMode.HTML,
+            )
+        except ValueError:
+            await update.effective_message.reply_text("❌ Please enter a valid non-negative number.")
+
+    elif field == "take_profit":
         try:
             val  = float(text.replace(",", "").strip())
             s    = get_settings(uid)

@@ -71,12 +71,63 @@ async def _get_order_lock(user_id: int, symbol: str) -> asyncio.Lock:
         return _order_locks[key]
 
 
+async def reconcile_pending_order_intents(context) -> None:
+    """Reconcile pending/placed intent rows with exchange state after restarts."""
+    from database import (
+        get_pending_order_intents,
+        get_exchange_creds,
+        update_order_intent,
+    )
+    intents = await asyncio.to_thread(get_pending_order_intents)
+    for intent in intents:
+        if not intent.get("exchange_order_id"):
+            continue
+        creds = await asyncio.to_thread(
+            get_exchange_creds,
+            intent["user_id"],
+            intent["exchange"],
+        )
+        if not creds:
+            continue
+        try:
+            exchange = get_exchange(
+                intent["exchange"],
+                creds["api_key"],
+                creds["api_secret"],
+                creds.get("api_pass", ""),
+            )
+            order = await asyncio.to_thread(
+                exchange.fetch_order,
+                intent["exchange_order_id"],
+                intent["symbol"],
+            )
+            status = str(order.get("status", "")).lower()
+            if status in ("closed", "filled", "canceled", "cancelled", "expired", "rejected"):
+                final_status = "completed" if status in ("closed", "filled") else "cancelled"
+                await asyncio.to_thread(
+                    update_order_intent,
+                    intent["intent_key"],
+                    final_status,
+                    intent["exchange_order_id"],
+                )
+        except Exception as exc:
+            logger.warning(
+                "[RECONCILE] intent=%s could not be queried: %s",
+                intent["intent_key"],
+                exc,
+            )
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Main scheduler entry point
 # ═════════════════════════════════════════════════════════════════════════════
 
 async def start_scheduler(context: ContextTypes.DEFAULT_TYPE):
     global _suggestion_counter, _key_check_counter, _arb_counter
+    import time
+    from metrics import increment, observe
+    tick_started = time.monotonic()
+    increment("scheduler_ticks")
     _suggestion_counter += 1
     _key_check_counter  += 1
     _arb_counter        += 1
@@ -181,6 +232,7 @@ async def start_scheduler(context: ContextTypes.DEFAULT_TYPE):
         await drain_tv_queue(context)
     except Exception as e:
         logger.error(f"TV queue error: {e}")
+    observe("scheduler_tick_ms", (time.monotonic() - tick_started) * 1000)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -230,6 +282,7 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
                            tp_pct, sl_pct, tp_price, sl_price,
                            trade_amt, trailing, trail_pct, confirm,
                            trade_mode: str = "auto"):
+    settings = get_settings(user_id)
     open_t  = get_open_trades(user_id)
     sym_trades = [t for t in open_t if dict(t)["symbol"] == symbol]
 
@@ -285,7 +338,9 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
         return
 
     ohlcv  = fetch_ohlcv(exchange, symbol, timeframe="1h", limit=100)
-    signal = generate_signal(ohlcv, symbol)
+    # Do not signal on the current, potentially unfinished candle.
+    completed_ohlcv = ohlcv[:-1] if len(ohlcv) > 35 else ohlcv
+    signal = generate_signal(completed_ohlcv, symbol)
     log_signal(symbol, signal["action"], signal["confidence"], signal["reason"], user_id)
     log_signal_to_db(user_id, symbol, signal["action"], signal["confidence"], signal["reason"])
 
@@ -330,6 +385,31 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
         from exchange import fetch_usdt_balance
         try:
             balance = fetch_usdt_balance(exchange)
+            risk_pct = float(settings.get("risk_pct_per_trade", 0) or 0)
+            if risk_pct > 0:
+                if sl_price is not None:
+                    stop_price = sl_price
+                elif sl_pct is not None:
+                    stop_price = current_price * (1 - sl_pct)
+                else:
+                    stop_price = 0.0
+                if stop_price > 0:
+                    from trading_safety import calculate_risk_position_usdt
+                    risk_amount = calculate_risk_position_usdt(
+                        balance,
+                        risk_pct,
+                        current_price,
+                        stop_price,
+                        minimum_usdt=1.0,
+                        maximum_usdt=balance,
+                    )
+                    if risk_amount > 0:
+                        trade_amt = min(trade_amt, risk_amount)
+
+            from trading_safety import estimate_pre_trade_cost
+            cost_preview = estimate_pre_trade_cost(
+                exchange, symbol, trade_amt
+            )
             if trade_amt > balance:
                 await context.bot.send_message(
                     chat_id=user_id,
@@ -387,6 +467,53 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
                     )
                     return
 
+            from trading_safety import trade_safety_error
+            safety_error = trade_safety_error(
+                settings, [dict(t) for t in get_open_trades(user_id)],
+                symbol, trade_amt
+            )
+            if safety_error:
+                logger.warning(
+                    "[SAFETY] Blocking buy uid=%s symbol=%s: %s",
+                    user_id, symbol, safety_error,
+                )
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text=f"🛑 <b>Trade blocked</b>\n\n{safety_error}",
+                    parse_mode="HTML",
+                )
+                return
+
+            from trading_safety import validate_spot_market
+            spot_error = validate_spot_market(exchange, symbol)
+            if spot_error:
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text=f"🛑 <b>Trade blocked</b>\n\n{spot_error}",
+                    parse_mode="HTML",
+                )
+                return
+
+            from trading_safety import portfolio_drawdown_error
+            from database import get_full_trade_history
+            try:
+                from exchange import fetch_usdt_balance
+                equity = fetch_usdt_balance(exchange)
+            except Exception:
+                equity = 0.0
+            drawdown_error = portfolio_drawdown_error(
+                settings,
+                [dict(t) for t in get_full_trade_history(user_id, 365)],
+                equity,
+            )
+            if drawdown_error:
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text=f"🛑 <b>Trade blocked</b>\n\n{drawdown_error}",
+                    parse_mode="HTML",
+                )
+                return
+
             # Correlation filter: skip if too correlated with an existing open position
             try:
                 from correlation import is_too_correlated
@@ -423,6 +550,7 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
 
 
 async def _execute_buy(context, user_id, exchange, exchange_id, symbol, price, amount, signal):
+    intent_key = ""
     try:
         s          = get_settings(user_id)
         is_paper   = bool(s.get("paper_mode", 0))
@@ -463,9 +591,55 @@ async def _execute_buy(context, user_id, exchange, exchange_id, symbol, price, a
             )
             return
 
-        order    = place_market_order(exchange, symbol, "buy", amount)
+        from trading_safety import trade_safety_error
+        safety_error = trade_safety_error(
+            s, [dict(t) for t in get_open_trades(user_id)],
+            symbol, amount,
+        )
+        if safety_error:
+            await context.bot.send_message(
+                chat_id=user_id,
+                text=f"🛑 <b>Trade blocked</b>\n\n{safety_error}",
+                parse_mode="HTML",
+            )
+            return
+
+        from database import create_order_intent, update_order_intent
+        intent_key = f"{user_id}:{exchange_id}:{symbol}:buy:{int(time.time() // 60)}:{amount:.6f}"
+        intent = await asyncio.to_thread(
+            create_order_intent,
+            intent_key,
+            user_id,
+            symbol,
+            "buy",
+            amount,
+            exchange_id,
+        )
+        if intent is None:
+            logger.info(
+                "[DEDUP] Duplicate live buy intent skipped uid=%s symbol=%s",
+                user_id,
+                symbol,
+            )
+            return
+
+        order = place_market_order(exchange, symbol, "buy", amount)
         order_id = str(order.get("id", "N/A"))
+        await asyncio.to_thread(
+            update_order_intent,
+            intent_key,
+            "placed",
+            order_id,
+        )
         open_trade(user_id, symbol, "buy", price, amount, exchange_id, order_id, signal["reason"])
+        await asyncio.to_thread(
+            update_order_intent,
+            intent_key,
+            "completed",
+            order_id,
+        )
+        from metrics import increment
+        increment("live_buys")
         log_trade_open(user_id, symbol, "buy", price, amount, exchange_id, order_id)
         await context.bot.send_message(
             chat_id=user_id,
@@ -480,6 +654,17 @@ async def _execute_buy(context, user_id, exchange, exchange_id, symbol, price, a
             parse_mode="HTML"
         )
     except Exception as e:
+        if intent_key:
+            try:
+                from database import update_order_intent
+                await asyncio.to_thread(
+                    update_order_intent,
+                    intent_key,
+                    "failed",
+                    error_text=str(e),
+                )
+            except Exception:
+                pass
         logger.error(f"Buy failed user={user_id} symbol={symbol}: {e}")
         await context.bot.send_message(
             chat_id=user_id,
@@ -1165,7 +1350,7 @@ async def drain_tv_queue(context):
             await report_error_to_admin(context, e, f"tv_trade uid={job.get('user_id')}")
 
 async def _execute_tv_trade(context, job: dict):
-    from database import log_webhook, write_audit
+    from database import log_webhook, write_audit, get_open_trades, close_trade
     user_id  = job["user_id"]
     action   = job["action"]
     symbol   = job["symbol"]
@@ -1175,6 +1360,23 @@ async def _execute_tv_trade(context, job: dict):
 
     try:
         if action == "buy":
+            from database import get_settings
+            from trading_safety import trade_safety_error
+            settings = get_settings(user_id)
+            safety_error = trade_safety_error(
+                settings,
+                [dict(t) for t in get_open_trades(user_id)],
+                symbol,
+                amount,
+            )
+            if safety_error:
+                log_webhook(user_id, token, str(job), action, symbol, "blocked", safety_error)
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text=f"🛑 <b>TradingView trade blocked</b>\n\n{safety_error}",
+                    parse_mode="HTML",
+                )
+                return
             order = await asyncio.to_thread(
                 __import__("exchange").place_market_order, exchange, symbol, "buy", amount
             )
@@ -1191,7 +1393,6 @@ async def _execute_tv_trade(context, job: dict):
                 parse_mode="HTML"
             )
         elif action in ("sell", "close"):
-            from database import get_open_trades, close_trade
             open_t = [dict(t) for t in get_open_trades(user_id) if dict(t)["symbol"] == symbol]
             for t in open_t:
                 ticker = await asyncio.to_thread(
@@ -1236,6 +1437,22 @@ async def run_dca_orders(context):
     for plan in plans:
         user_id = plan["user_id"]
         try:
+            from database import get_settings, get_open_trades
+            from trading_safety import trade_safety_error
+            plan_settings = get_settings(user_id)
+            safety_error = trade_safety_error(
+                plan_settings,
+                [dict(t) for t in get_open_trades(user_id)],
+                plan["symbol"],
+                plan["amount_usdt"],
+            )
+            if safety_error:
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text=f"🛑 <b>DCA blocked</b>\n\n{safety_error}",
+                    parse_mode="HTML",
+                )
+                continue
             exch = get_exchange(
                 plan["exchange_id"],
                 plan["api_key"], plan["api_secret"], plan.get("api_pass", "")
@@ -1300,6 +1517,17 @@ async def run_grid_monitor(context):
     for grid in grids:
         user_id = grid["user_id"]
         try:
+            from database import get_settings
+            from trading_safety import trade_safety_error
+            grid_settings = get_settings(user_id)
+            safety_error = trade_safety_error(
+                grid_settings,
+                [dict(t) for t in get_open_trades(user_id)],
+                grid["symbol"],
+                grid["total_usdt"] / grid["grid_levels"],
+            )
+            if safety_error:
+                continue
             creds = await asyncio.to_thread(get_exchange_creds, user_id, grid["exchange_id"])
             if not creds:
                 continue
@@ -1372,6 +1600,17 @@ async def run_smart_orders(context):
         uid  = order["user_id"]
         otype = order["type"]
         try:
+            from database import get_settings
+            from trading_safety import trade_safety_error
+            order_settings = get_settings(uid)
+            safety_error = trade_safety_error(
+                order_settings,
+                [dict(t) for t in get_open_trades(uid)],
+                order["symbol"],
+                float(order["total_usdt"]),
+            )
+            if safety_error:
+                continue
             creds = await asyncio.to_thread(get_exchange_creds, uid, order["exchange_id"])
             if not creds:
                 continue

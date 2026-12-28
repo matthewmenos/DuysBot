@@ -11,6 +11,9 @@ order, and enqueues it into the scheduler async queue for execution.
 import json
 import logging
 import os
+import hashlib
+import hmac
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from config import WEBHOOK_PORT
@@ -51,7 +54,7 @@ class TVWebhookHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         from database import get_user_by_webhook_token, log_webhook, has_active_access
         from exchange import get_exchange
-        from config import MAX_SMART_ORDERS
+        from config import MAX_SMART_ORDERS, TV_WEBHOOK_SECRET_SALT, REQUIRE_WEBHOOK_SIGNATURE
 
         if not self.path.startswith("/tv/"):
             self.send_response(404); self.end_headers()
@@ -67,6 +70,46 @@ class TVWebhookHandler(BaseHTTPRequestHandler):
             self.send_response(400); self.end_headers()
             self.wfile.write(b'{"error":"invalid JSON"}')
             return
+
+        signature = self.headers.get("X-Signature-256", "")
+        timestamp = self.headers.get("X-Signature-Timestamp", "")
+        if REQUIRE_WEBHOOK_SIGNATURE and not (signature and timestamp):
+            self.send_response(401); self.end_headers()
+            self.wfile.write(b'{"error":"signed webhook headers required"}')
+            return
+        if signature:
+            try:
+                ts = int(timestamp)
+                if abs(int(time.time()) - ts) > 300:
+                    self.send_response(401); self.end_headers()
+                    self.wfile.write(b'{"error":"stale signature"}')
+                    return
+                digest = hmac.new(
+                    TV_WEBHOOK_SECRET_SALT.encode(),
+                    f"{timestamp}.{raw.decode(errors='replace')}".encode(),
+                    hashlib.sha256,
+                ).hexdigest()
+                if not hmac.compare_digest(signature.removeprefix("sha256="), digest):
+                    self.send_response(401); self.end_headers()
+                    self.wfile.write(b'{"error":"invalid signature"}')
+                    return
+            except (TypeError, ValueError):
+                self.send_response(401); self.end_headers()
+                self.wfile.write(b'{"error":"invalid signature headers"}')
+                return
+
+            nonce = f"{timestamp}:{raw.decode(errors='replace')}"
+            replay_key = hashlib.sha256(nonce.encode()).hexdigest()
+            replay_store = getattr(TVWebhookHandler, "_replay_store", {})
+            now = time.time()
+            replay_store = {k: v for k, v in replay_store.items() if now - v < 300}
+            if replay_key in replay_store:
+                TVWebhookHandler._replay_store = replay_store
+                self.send_response(409); self.end_headers()
+                self.wfile.write(b'{"error":"replayed webhook"}')
+                return
+            replay_store[replay_key] = now
+            TVWebhookHandler._replay_store = replay_store
 
         user = get_user_by_webhook_token(token)
         if not user:
@@ -127,7 +170,6 @@ class TVWebhookHandler(BaseHTTPRequestHandler):
             exch_id = user.get("exchange", "")
 
         # Rate limit: 1 webhook trade per 10 seconds per user
-        import time
         _tv_rate: dict = getattr(TVWebhookHandler, "_rate", {})
         TVWebhookHandler._rate = _tv_rate
         now = time.time()

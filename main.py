@@ -18,6 +18,9 @@ from handlers import (
     dashboard, broadcast, referral,
     positions, export_trades, signals_history,
     bot_status, user_lookup, timezone_cmd,
+    privacy_export_cmd, revoke_credentials_cmd,
+    delete_account_cmd,
+    payments_cmd,
     arbitrage_cmd,
     # New feature handlers
     paper_cmd, paper_reset_cmd, paper_stats_cmd,
@@ -75,6 +78,8 @@ async def _error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 def main():
+    from leader import acquire_scheduler_leader
+    leader = acquire_scheduler_leader()
     persistence = build_persistence()
     app = (
         Application.builder()
@@ -113,6 +118,10 @@ def main():
     app.add_handler(CommandHandler("subscribe", subscribe))
     app.add_handler(CommandHandler("mystatus", mystatus))
     app.add_handler(CommandHandler("subscribers", subscribers))
+    app.add_handler(CommandHandler("export_data", privacy_export_cmd))
+    app.add_handler(CommandHandler("revoke_keys", revoke_credentials_cmd))
+    app.add_handler(CommandHandler("delete_account", delete_account_cmd))
+    app.add_handler(CommandHandler("payments", payments_cmd))
 
     app.add_handler(CommandHandler("setalert", setalert))
     app.add_handler(CommandHandler("myalerts", myalerts))
@@ -179,6 +188,10 @@ def main():
         BotCommand("audit",        "📋 Audit log"),
         BotCommand("support",      "🆘 Contact support"),
         BotCommand("help",         "❓ Help & command list"),
+        BotCommand("export_data",  "🔒 Export account data"),
+        BotCommand("revoke_keys",  "🗑 Remove exchange credentials"),
+        BotCommand("delete_account","🗑 Delete account data"),
+        BotCommand("payments","💳 Pending crypto payments"),
     ]
 
     async def _post_init(application):
@@ -189,6 +202,13 @@ def main():
         """
         restore_in_memory_state(application.bot_data)
         await application.bot.set_my_commands(BOT_COMMANDS)
+        try:
+            from scheduler import reconcile_pending_order_intents
+            await reconcile_pending_order_intents(
+                type("Context", (), {"application": application})()
+            )
+        except Exception as exc:
+            logger.warning("Startup order reconciliation failed: %s", exc)
         logger.info("Telegram command menu registered.")
 
     app.post_init = _post_init
@@ -205,7 +225,10 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
     # Start scheduler for auto-trading
-    app.job_queue.run_repeating(start_scheduler, interval=60, first=10)
+    if leader:
+        app.job_queue.run_repeating(start_scheduler, interval=60, first=10)
+    else:
+        logger.warning("Scheduler disabled because this process is not the leader.")
 
     # Start TradingView webhook server in background (port WEBHOOK_PORT + 1)
     from webhook_server import run_tv_webhook_server, TVWebhookHandler

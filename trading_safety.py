@@ -1,0 +1,141 @@
+"""Central safety checks for live order placement."""
+
+from config import GLOBAL_TRADING_ENABLED
+
+
+def trade_safety_error(settings: dict, open_trades: list, symbol: str,
+                       amount_usdt: float) -> str | None:
+    """Return a reason when a live trade must be blocked, otherwise None."""
+    if bool(settings.get("paper_mode", 0)):
+        return None
+    if not GLOBAL_TRADING_ENABLED:
+        return "global trading kill switch is enabled"
+    if bool(settings.get("trading_kill_switch", 0)):
+        return "per-user trading kill switch is enabled"
+
+    amount = float(amount_usdt)
+    if amount <= 0:
+        return "trade amount must be greater than zero"
+
+    exposure = sum(
+        float(trade.get("amount", 0) or 0)
+        for trade in open_trades
+        if str(trade.get("status", "open")).lower() != "closed"
+    )
+    max_total = float(settings.get("max_total_exposure_usdt", 0) or 0)
+    if max_total > 0 and exposure + amount > max_total:
+        return (
+            f"total exposure limit reached "
+            f"(current ${exposure:.2f}, proposed ${amount:.2f}, limit ${max_total:.2f})"
+        )
+
+    symbol_exposure = sum(
+        float(trade.get("amount", 0) or 0)
+        for trade in open_trades
+        if trade.get("symbol") == symbol
+        and str(trade.get("status", "open")).lower() != "closed"
+    )
+    max_symbol = float(settings.get("max_symbol_exposure_usdt", 0) or 0)
+    if max_symbol > 0 and symbol_exposure + amount > max_symbol:
+        return (
+            f"{symbol} exposure limit reached "
+            f"(current ${symbol_exposure:.2f}, proposed ${amount:.2f}, limit ${max_symbol:.2f})"
+        )
+    return None
+
+
+def calculate_risk_position_usdt(equity_usdt: float, risk_pct: float,
+                                  entry_price: float, stop_price: float,
+                                  minimum_usdt: float = 1.0,
+                                  maximum_usdt: float = 1_000_000.0) -> float:
+    """Size a position by account risk and distance to stop."""
+    equity = float(equity_usdt)
+    risk = float(risk_pct)
+    entry = float(entry_price)
+    stop = float(stop_price)
+    if equity <= 0 or risk <= 0 or entry <= 0 or stop <= 0:
+        return 0.0
+    risk_distance_pct = abs(entry - stop) / entry
+    if risk_distance_pct <= 0:
+        return 0.0
+    sized = equity * (risk / 100.0) / risk_distance_pct
+    return round(max(float(minimum_usdt), min(float(maximum_usdt), sized)), 8)
+
+
+def validate_spot_market(exchange, symbol: str) -> str | None:
+    """Reject unsupported spot or malformed market states."""
+    if "/" not in symbol:
+        return f"{symbol} is not in exchange base/quote format"
+    try:
+        market = exchange.market(symbol)
+    except Exception:
+        return f"{symbol} is not available on {exchange.id}"
+    if market.get("spot") is False or market.get("type") not in (None, "spot"):
+        return f"{symbol} is not a spot market"
+    if market.get("active") is False:
+        return f"{symbol} is inactive"
+    return None
+
+
+def portfolio_drawdown_error(settings: dict, closed_trades: list,
+                              equity_usdt: float) -> str | None:
+    """Block new live entries when daily or peak portfolio drawdown is exceeded."""
+    equity = float(equity_usdt)
+    if equity <= 0:
+        return None
+
+    max_daily = float(settings.get("max_daily_drawdown_pct", 0) or 0)
+    max_peak = float(settings.get("max_peak_drawdown_pct", 0) or 0)
+
+    from datetime import datetime
+    today = datetime.utcnow().date().isoformat()
+    daily_pnl = sum(
+        float(t.get("pnl", 0) or 0)
+        for t in closed_trades
+        if str(t.get("closed_at") or "")[:10] == today
+    )
+    if max_daily > 0:
+        daily_loss_pct = max(0.0, -daily_pnl / equity * 100.0)
+        if daily_loss_pct >= max_daily:
+            return f"daily drawdown limit reached ({daily_loss_pct:.2f}% of ${equity:.2f})"
+
+    if max_peak > 0 and closed_trades:
+        peak = equity
+        running = equity
+        max_drawdown = 0.0
+        for trade in sorted(closed_trades, key=lambda t: str(t.get("closed_at") or "")):
+            running -= float(trade.get("pnl", 0) or 0)
+            peak = max(peak, running)
+            if peak > 0:
+                max_drawdown = max(max_drawdown, (peak - running) / peak * 100.0)
+        if max_drawdown >= max_peak:
+            return f"peak drawdown limit reached ({max_drawdown:.2f}%)"
+    return None
+
+
+def estimate_pre_trade_cost(exchange, symbol: str, amount_usdt: float,
+                             taker_fee_pct: float = 0.10,
+                             slippage_pct: float = 0.05) -> dict:
+    """Estimate spread, fees, and slippage for a pre-trade preview."""
+    amount = float(amount_usdt)
+    spread_pct = 0.0
+    try:
+        order_book = exchange.fetch_order_book(symbol, limit=5)
+        bid = float(order_book["bids"][0][0]) if order_book.get("bids") else 0.0
+        ask = float(order_book["asks"][0][0]) if order_book.get("asks") else 0.0
+        if bid > 0 and ask > 0:
+            spread_pct = ((ask - bid) / ((ask + bid) / 2.0)) * 100.0
+    except Exception:
+        pass
+
+    fee_pct = max(0.0, float(taker_fee_pct)) * 2.0
+    slippage = max(0.0, float(slippage_pct))
+    gross_cost_pct = spread_pct + fee_pct + slippage
+    gross_cost_usdt = amount * gross_cost_pct / 100.0
+    return {
+        "spread_pct": round(spread_pct, 4),
+        "fee_pct": round(fee_pct, 4),
+        "slippage_pct": round(slippage, 4),
+        "total_cost_pct": round(gross_cost_pct, 4),
+        "estimated_cost_usdt": round(gross_cost_usdt, 8),
+    }

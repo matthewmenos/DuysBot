@@ -16,7 +16,9 @@ from cryptography.fernet import Fernet, InvalidToken
 logger = logging.getLogger(__name__)
 
 _KEY = os.getenv("ENCRYPTION_KEY", "").encode()
+_PREVIOUS_KEY = os.getenv("ENCRYPTION_KEY_PREVIOUS", "").encode()
 _cipher: Fernet | None = None
+_previous_cipher: Fernet | None = None
 
 
 def _get_cipher() -> Fernet:
@@ -31,6 +33,16 @@ def _get_cipher() -> Fernet:
         )
     _cipher = Fernet(_KEY)
     return _cipher
+
+
+def _get_previous_cipher() -> Fernet | None:
+    global _previous_cipher, _PREVIOUS_KEY
+    if _previous_cipher:
+        return _previous_cipher
+    if not _PREVIOUS_KEY:
+        return None
+    _previous_cipher = Fernet(_PREVIOUS_KEY)
+    return _previous_cipher
 
 
 def encrypt(plaintext: str) -> str:
@@ -51,6 +63,14 @@ def decrypt(ciphertext: str) -> str:
     try:
         return _get_cipher().decrypt(ciphertext.encode()).decode()
     except InvalidToken:
+        previous = _get_previous_cipher()
+        if previous is not None:
+            try:
+                plaintext = previous.decrypt(ciphertext.encode()).decode()
+                logger.warning("Credential decrypted with ENCRYPTION_KEY_PREVIOUS; re-encryption is required.")
+                return plaintext
+            except InvalidToken:
+                pass
         logger.error("Decryption failed — wrong key or corrupted data.")
         return ""
     except Exception as e:

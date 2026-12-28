@@ -160,6 +160,42 @@ class PgConnection:
 
 # ── Public entry point ───────────────────────────────────────────────────────
 
+_pool = None
+
+
+class PooledPgConnection(PgConnection):
+    def __init__(self):
+        global _pool
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+            from psycopg_pool import ConnectionPool
+        except ImportError as exc:
+            raise RuntimeError(
+                "PostgreSQL driver failed to load. Use Python 3.13 and reinstall "
+                "requirements.txt (psycopg[binary])."
+            ) from exc
+        if _pool is None:
+            _pool = ConnectionPool(
+                conninfo=DATABASE_URL,
+                min_size=1,
+                max_size=10,
+                kwargs={"row_factory": dict_row},
+                open=True,
+            )
+        self._conn = _pool.getconn()
+        self._conn.autocommit = False
+
+    def close(self):
+        global _pool
+        if _pool is not None and getattr(self, "_conn", None) is not None:
+            try:
+                _pool.putconn(self._conn)
+            except Exception:
+                pass
+            self._conn = None
+
+
 def get_conn():
-    """Return a PostgreSQL connection."""
-    return PgConnection()
+    """Return a PostgreSQL connection from a bounded process pool."""
+    return PooledPgConnection()

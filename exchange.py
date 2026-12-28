@@ -5,6 +5,7 @@ Supports: Binance, Bybit, OKX, MEXC, KuCoin, Coinbase Advanced, BingX, Gate.io
 
 import ccxt
 import logging
+from retry_utils import retry_sync
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +133,7 @@ def fetch_usdt_balance(exchange: ccxt.Exchange) -> float:
 
 def fetch_ticker(exchange: ccxt.Exchange, symbol: str) -> dict:
     try:
-        t = exchange.fetch_ticker(symbol)
+        t = retry_sync(exchange.fetch_ticker, symbol, attempts=3, delay_seconds=0.25)
         return {
             "last":       t["last"],
             "change_pct": round(t.get("percentage", 0) or 0, 2),
@@ -155,7 +156,7 @@ def fetch_ohlcv(exchange: ccxt.Exchange, symbol: str, timeframe: str = "1h", lim
 
 def place_market_order(exchange: ccxt.Exchange, symbol: str, side: str, amount_usdt: float) -> dict:
     try:
-        ticker = exchange.fetch_ticker(symbol)
+        ticker = retry_sync(exchange.fetch_ticker, symbol, attempts=3, delay_seconds=0.25)
         price  = ticker["last"]
         qty    = exchange.amount_to_precision(symbol, amount_usdt / price)
         if side == "buy":

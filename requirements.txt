@@ -1,4 +1,4 @@
-# Compatible with Python 3.13+
+# Recommended runtime: Python 3.13
 python-telegram-bot[job-queue]>=21.6
 ccxt>=4.4.0
 requests>=2.31.0
@@ -6,4 +6,9 @@ python-dotenv>=1.0.1
 cryptography>=42.0.0
 Flask>=3.0.0
 base58>=2.1.1
-psycopg[binary]>=3.1
+psycopg[binary]>=3.1; python_version < "3.14"
+psycopg>=3.1; python_version >= "3.14"
+psycopg_pool>=3.2
+pytest>=8.3
+boto3>=1.35
+pytest-asyncio>=0.24
