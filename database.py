@@ -2692,45 +2692,43 @@ def delete_account_data(user_id: int) -> None:
     """Delete user-owned operational data; preserve no raw credentials."""
     tables = [
         "exchange_creds", "trades", "paper_trades", "price_alerts",
-        "trade_confirmations", "support_messages", "referrals",
-        "crypto_payments", "subscriptions", "dca_plans", "grid_plans",
-        "smart_orders", "smart_order_legs", "strategy_subscriptions",
-        "audit_log", "webdash_tokens", "signal_history", "onboarding_state",
-        "referral_codes", "webhook_logs",
+        "trade_confirmations", "support_messages", "crypto_payments",
+        "subscriptions", "dca_plans", "grid_plans", "smart_orders",
+        "strategy_subscriptions", "audit_log", "webdash_tokens",
+        "signal_history", "onboarding_state", "referral_codes", "webhook_logs",
+        "order_intents", "admin_user_controls",
     ]
     with get_conn() as conn:
-        try:
-            conn.execute(
-                "DELETE FROM smart_order_legs WHERE smart_order_id IN "
-                "(SELECT id FROM smart_orders WHERE user_id=?)",
-                (user_id,),
-            )
-        except Exception:
-            pass
-        try:
-            conn.execute(
-                "DELETE FROM grid_orders WHERE plan_id IN "
-                "(SELECT id FROM grid_plans WHERE user_id=?)",
-                (user_id,),
-            )
-        except Exception:
-            pass
-        for table in tables:
-            try:
-                conn.execute(
-                    f"DELETE FROM {table} WHERE "
-                    + ("subscriber_id" if table == "strategy_subscriptions" else "user_id")
-                    + "=?",
-                    (user_id,),
-                )
-            except Exception:
-                pass
         conn.execute(
-            "DELETE FROM users WHERE user_id=?",
+            "DELETE FROM smart_order_legs WHERE smart_order_id IN "
+            "(SELECT id FROM smart_orders WHERE user_id=?)",
             (user_id,),
         )
         conn.execute(
-            "DELETE FROM user_settings WHERE user_id=?",
+            "DELETE FROM grid_orders WHERE plan_id IN "
+            "(SELECT id FROM grid_plans WHERE user_id=?)",
+            (user_id,),
+        )
+        conn.execute(
+            "DELETE FROM support_replies WHERE support_message_id IN "
+            "(SELECT id FROM support_messages WHERE user_id=?)",
+            (user_id,),
+        )
+        conn.execute(
+            "DELETE FROM support_message_deliveries WHERE support_message_id IN "
+            "(SELECT id FROM support_messages WHERE user_id=?)",
+            (user_id,),
+        )
+        conn.execute(
+            "DELETE FROM referrals WHERE referrer_id=? OR referred_id=?",
+            (user_id, user_id),
+        )
+        for table in tables:
+            column = "subscriber_id" if table == "strategy_subscriptions" else "user_id"
+            conn.execute(f"DELETE FROM {table} WHERE {column}=?", (user_id,))
+        conn.execute("DELETE FROM user_settings WHERE user_id=?", (user_id,))
+        conn.execute(
+            "DELETE FROM users WHERE user_id=?",
             (user_id,),
         )
 

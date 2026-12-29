@@ -1504,12 +1504,18 @@ async def privacy_export_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 async def revoke_credentials_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = update.effective_user.id
-    count = delete_exchange_credentials(uid)
-    revoke_webdash_token(uid)
+    keyboard = [[
+        InlineKeyboardButton(
+            "Remove exchange keys",
+            callback_data="privacy_revoke_keys_confirm",
+        ),
+        InlineKeyboardButton("Cancel", callback_data="privacy_revoke_keys_cancel"),
+    ]]
     await update.effective_message.reply_text(
-        f"✅ Removed <b>{count}</b> stored exchange credential(s), stopped trading, "
-        "and revoked dashboard links.",
+        "⚠️ <b>Remove saved exchange keys?</b>\n\n"
+        "This removes all saved exchange credentials, stops auto-trading, "
+        "and revokes your dashboard links. You can reconnect later.",
+        reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode=ParseMode.HTML,
     )
 
@@ -1733,13 +1739,25 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "privacy_delete_confirm":
         delete_account_data(uid)
-        await query.message.reply_text(
+        await query.edit_message_text(
             "✅ Account data deleted. Exchange credentials and dashboard links are gone.",
             parse_mode=ParseMode.HTML,
         )
         return
     if data == "privacy_delete_cancel":
-        await query.message.reply_text("Account deletion cancelled.")
+        await query.edit_message_text("Account deletion cancelled.")
+        return
+    if data == "privacy_revoke_keys_confirm":
+        count = delete_exchange_credentials(uid)
+        revoke_webdash_token(uid)
+        await query.edit_message_text(
+            f"✅ Removed <b>{count}</b> stored exchange credential(s), stopped trading, "
+            "and revoked dashboard links.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    if data == "privacy_revoke_keys_cancel":
+        await query.edit_message_text("Exchange credentials were not changed.")
         return
     if data.startswith("payment_reject_"):
         if not is_admin(uid):
