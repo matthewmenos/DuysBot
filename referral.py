@@ -60,9 +60,6 @@ def _ensure_referral_tables():
             code     TEXT NOT NULL UNIQUE,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
-        ALTER TABLE referrals ALTER COLUMN referrer_id TYPE BIGINT;
-        ALTER TABLE referrals ALTER COLUMN referred_id TYPE BIGINT;
-        ALTER TABLE referral_codes ALTER COLUMN user_id TYPE BIGINT;
         """)
 
 
@@ -102,7 +99,7 @@ def reward_referrer(referred_id: int) -> int | None:
 
 def get_referral_stats(user_id: int) -> dict:
     """Return referral stats for a user."""
-    _ensure_referral_tables()
+    code = _get_or_create_referral_code(user_id)
     with get_conn() as conn:
         total = conn.execute(
             "SELECT COUNT(*) as c FROM referrals WHERE referrer_id=?", (user_id,)
@@ -111,7 +108,7 @@ def get_referral_stats(user_id: int) -> dict:
             "SELECT COUNT(*) as c FROM referrals WHERE referrer_id=? AND rewarded=1", (user_id,)
         ).fetchone()["c"]
         return {
-            "code":     _get_or_create_referral_code(user_id),
+            "code":     code,
             "total":    total,
             "rewarded": rewarded,
             "pending":  total - rewarded,
