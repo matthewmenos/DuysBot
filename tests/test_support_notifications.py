@@ -2,17 +2,10 @@ import asyncio
 
 import database
 import admin_jobs
-
-_original_init_db = database.init_db
-database.init_db = lambda: None
-try:
-    import handlers
-finally:
-    database.init_db = _original_init_db
-
+import support_handlers
 
 def test_support_notification_respects_telegram_limit_for_supplementary_text():
-    text = handlers._support_notification(12, 88, "@customer", "🙂" * 4096)
+    text = support_handlers._support_notification(12, 88, "@customer", "🙂" * 4096)
 
     assert len(text.encode("utf-16-le")) // 2 <= 4000
     assert text.endswith("or open the admin dashboard.")
@@ -30,28 +23,28 @@ def test_support_ticket_is_saved_and_all_admins_are_attempted(monkeypatch):
             if chat_id == 1001:
                 raise RuntimeError("blocked")
 
-    monkeypatch.setattr(handlers, "ADMIN_IDS", [1001])
-    monkeypatch.setattr(handlers, "ADMIN_READ_ONLY_IDS", [1001, 1002])
-    monkeypatch.setattr(handlers, "SUPPORT_CHANNEL_ID", "")
-    monkeypatch.setattr(handlers, "save_support_message", lambda *args: 21)
+    monkeypatch.setattr(support_handlers, "ADMIN_IDS", [1001])
+    monkeypatch.setattr(support_handlers, "ADMIN_READ_ONLY_IDS", [1001, 1002])
+    monkeypatch.setattr(support_handlers, "SUPPORT_CHANNEL_ID", "")
+    monkeypatch.setattr(support_handlers, "save_support_message", lambda *args: 21)
     monkeypatch.setattr(
-        handlers, "create_support_deliveries",
+        support_handlers, "create_support_deliveries",
         lambda ticket_id, admins: delivery_results.append(("created", ticket_id, admins)),
     )
     monkeypatch.setattr(
-        handlers, "mark_support_delivery",
+        support_handlers, "mark_support_delivery",
         lambda ticket_id, admin_id, error=None: delivery_results.append(
             ("delivery", ticket_id, admin_id, error)
         ),
     )
     monkeypatch.setattr(
-        handlers, "create_admin_alert",
+        support_handlers, "create_admin_alert",
         lambda *args: alerts.append(args),
     )
-    monkeypatch.setattr(handlers, "resolve_admin_alert_by_key", lambda _key: True)
+    monkeypatch.setattr(support_handlers, "resolve_admin_alert_by_key", lambda _key: True)
 
     async def scenario():
-        await handlers._send_support_message(
+        await support_handlers._send_support_message(
             type("Context", (), {"bot": FakeBot()})(),
             88,
             "@customer",

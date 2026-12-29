@@ -7,22 +7,19 @@ import asyncio
 import ccxt
 import re
 from datetime import datetime
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
 
 from config import (
-    ADMIN_IDS, POPULAR_SYMBOLS, QUOTE_CURRENCY, SUPPORT_CHANNEL_ID,
+    ADMIN_IDS, POPULAR_SYMBOLS, QUOTE_CURRENCY,
     FREE_TRIAL_DAYS, MEXC_KEY_EXPIRY_DAYS, CRYPTO_NETWORKS,
-    ADMIN_READ_ONLY_IDS,
 )
 from database import (
     get_user, upsert_user, grant_user, get_settings, update_setting,
     get_trade_history, get_open_trades, get_pnl_summary,
-    save_exchange_creds, save_support_message, get_all_trading_users,
-    create_support_deliveries, mark_support_delivery,
-    get_pending_support_notifications, record_latest_support_reply,
-    record_support_reply, create_admin_alert, resolve_admin_alert_by_key,
+    save_exchange_creds, get_all_trading_users,
+    record_latest_support_reply,
     get_stored_exchanges, get_exchange_creds, switch_exchange,
     close_trade, init_db,
     has_active_access, get_subscription_status, activate_subscription,
@@ -72,6 +69,14 @@ init_db()
 # require_granted, require_creds, is_admin, is_granted live in utils.py
 # to avoid circular imports with alerts_handlers.py
 from utils import require_granted, require_creds, is_admin, is_granted
+from bot_ui import (
+    get_main_menu, get_unauth_menu, main_inline_menu,
+    handle_menu_callback, send_menu,
+)
+from support_handlers import (
+    support, reply_user, _send_support_message,
+    retry_pending_support_notifications,
+)
 
 
 # ── Auto-delete helper ────────────────────────────────────────────────────────
@@ -103,36 +108,6 @@ async def _send_expiring(context, chat_id: int, text: str, **kwargs) -> None:
         when=_DELETE_DELAY,
         data={"chat_id": chat_id, "message_id": msg.message_id},
     )
-
-
-# ── Persistent Reply Keyboards ────────────────────────────────────────────────
-
-def get_main_menu(uid: int) -> ReplyKeyboardMarkup:
-    """Bottom persistent keyboard — shown to all authorised users."""
-    rows = [
-        [KeyboardButton("📊 Dashboard"),  KeyboardButton("💰 Balance")],
-        [KeyboardButton("▶️ Start Trade"), KeyboardButton("⏹ Stop Trade")],
-        [KeyboardButton("📊 Chart"),      KeyboardButton("📈 PnL")],
-        [KeyboardButton("📜 History"),    KeyboardButton("💊 Health")],
-        [KeyboardButton("📂 Positions"),  KeyboardButton("📡 Signals")],
-        [KeyboardButton("🔔 Set Alert"),  KeyboardButton("🔕 My Alerts")],
-        [KeyboardButton("⚙️ Settings"),   KeyboardButton("🏦 Exchanges")],
-        [KeyboardButton("💳 Subscribe"),  KeyboardButton("🪪 My Status")],
-        [KeyboardButton("🔗 Referral"),   KeyboardButton("📩 Support")],
-        [KeyboardButton("❓ Help"),        KeyboardButton("🚨 Panic")],
-    ]
-    if uid in ADMIN_IDS:
-        rows.append([KeyboardButton("👥 Subscribers"), KeyboardButton("📴 Close All")])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
-
-
-def get_unauth_menu() -> ReplyKeyboardMarkup:
-    """Minimal keyboard for users without access."""
-    rows = [
-        [KeyboardButton("💳 Subscribe"), KeyboardButton("❓ Help")],
-        [KeyboardButton("🏦 Exchanges")],
-    ]
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
 
 
 # Map button labels → handler functions (populated at bottom of file)
@@ -222,48 +197,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Use the buttons below to navigate:"
     )
 
-    # Quick-action inline buttons — context-aware based on trading status
-    is_trading  = bool(s and s.get("trading_on"))
-    trade_mode  = s.get("trade_mode", "auto") if s else "auto"
-
-    inline_kb = [
-        [InlineKeyboardButton("📊 Dashboard",      callback_data="cmd_dashboard"),
-         InlineKeyboardButton("💰 Balance",        callback_data="cmd_balance")],
-    ]
-    if is_trading:
-        if trade_mode == "manual":
-            inline_kb += [
-                [InlineKeyboardButton("🟢 Start Now — Buy Now", callback_data="manual_buy_now"),
-                 InlineKeyboardButton("⏹ Stop Trading",         callback_data="cmd_stop_trade")],
-                [InlineKeyboardButton("💊 Health",               callback_data="cmd_health"),
-                 InlineKeyboardButton("📂 Positions",            callback_data="cmd_positions")],
-            ]
-        else:
-            inline_kb += [
-                [InlineKeyboardButton("💊 Health",               callback_data="cmd_health"),
-                 InlineKeyboardButton("📂 Positions",            callback_data="cmd_positions")],
-                [InlineKeyboardButton("⏹ Stop Trading",         callback_data="cmd_stop_trade"),
-                 InlineKeyboardButton("🚨 Panic Close",          callback_data="cmd_panic")],
-            ]
-    else:
-        inline_kb += [
-            [InlineKeyboardButton("▶️ Start Trade",              callback_data="cmd_start_trade"),
-             InlineKeyboardButton("⚙️ Settings",                 callback_data="cmd_settings")],
-            [InlineKeyboardButton("🔑 Connect Exchange",          callback_data="set_exchange"),
-             InlineKeyboardButton("🪙 Set Symbol",               callback_data="set_symbol")],
-        ]
-    inline_kb += [
-        [InlineKeyboardButton("📊 Chart",          callback_data="cmd_chart"),
-         InlineKeyboardButton("📈 PnL",            callback_data="cmd_pnl")],
-        [InlineKeyboardButton("📜 History",        callback_data="cmd_history"),
-         InlineKeyboardButton("📡 Signals",        callback_data="cmd_signals")],
-        [InlineKeyboardButton("💳 Subscribe",      callback_data="subscribe"),
-         InlineKeyboardButton("❓ Help",            callback_data="cmd_help")],
-    ]
-
     await update.effective_message.reply_text(
         dashboard,
-        reply_markup=InlineKeyboardMarkup(inline_kb),
+        reply_markup=main_inline_menu(user.id),
         parse_mode=ParseMode.HTML
     )
     # Attach persistent reply keyboard silently
@@ -791,132 +727,6 @@ async def exchanges(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-# ── /support ──────────────────────────────────────────────────────────────────
-
-async def support(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid      = update.effective_user.id
-    tg_user  = update.effective_user
-    username = f"@{tg_user.username}" if tg_user.username else tg_user.full_name
-    msg      = " ".join(context.args) if context.args else ""
-
-    if not msg:
-        PENDING_INPUT[uid] = {"field": "support_msg"}
-        await update.effective_message.reply_text(
-            "📩 <b>Contact Support</b>\n\n"
-            "Please type your message and I will forward it to the support team:",
-            parse_mode=ParseMode.HTML
-        )
-        return
-
-    await _send_support_message(context, uid, username, msg)
-
-
-def _support_notification(ticket_id: int, user_id: int, username: str, message: str) -> str:
-    header = (
-        f"New support ticket #{ticket_id}\n"
-        f"User: {username} ({user_id})\n\n"
-    )
-    footer = (
-        f"\n\nReply with /reply {user_id} <message> or open the admin dashboard."
-    )
-    available_units = 3999 - len(header.encode("utf-16-le")) // 2 - len(
-        footer.encode("utf-16-le")
-    ) // 2
-    content = []
-    used_units = 0
-    for character in message:
-        units = 2 if ord(character) > 0xFFFF else 1
-        if used_units + units > available_units:
-            content.append("…")
-            break
-        content.append(character)
-        used_units += units
-    return header + "".join(content) + footer
-
-
-async def _send_support_message(context, uid: int, username: str, msg: str):
-    """Persist a support ticket, notify every admin, and queue failed deliveries."""
-    ticket_id = save_support_message(uid, msg, username)
-    admin_ids = sorted(set(ADMIN_IDS) | set(ADMIN_READ_ONLY_IDS))
-    create_support_deliveries(ticket_id, admin_ids)
-    notification = _support_notification(ticket_id, uid, username, msg)
-
-    if SUPPORT_CHANNEL_ID:
-        try:
-            await context.bot.send_message(
-                chat_id=int(SUPPORT_CHANNEL_ID),
-                text=notification,
-            )
-        except Exception as e:
-            logger.error(f"Failed to send to support channel {SUPPORT_CHANNEL_ID}: {e}")
-
-    for admin_id in admin_ids:
-        alert_key = f"support-delivery-{ticket_id}-{admin_id}"
-        try:
-            await context.bot.send_message(
-                chat_id=admin_id,
-                text=notification,
-            )
-            mark_support_delivery(ticket_id, admin_id)
-            resolve_admin_alert_by_key(alert_key)
-        except Exception as exc:
-            mark_support_delivery(ticket_id, admin_id, str(exc))
-            create_admin_alert(
-                alert_key,
-                "high",
-                "Support notification delivery failed",
-                f"Ticket #{ticket_id} could not be delivered to admin {admin_id}. "
-                "It remains saved in the web support inbox and will be retried.",
-                "support",
-            )
-            logger.warning(
-                "Could not deliver support ticket %s to admin %s: %s",
-                ticket_id, admin_id, exc,
-            )
-
-    await context.bot.send_message(
-        chat_id=uid,
-        text=(
-            f"Your support request #{ticket_id} has been saved. "
-            "The team will follow up as soon as possible."
-        ),
-    )
-
-
-async def retry_pending_support_notifications(context: ContextTypes.DEFAULT_TYPE):
-    """Retry support notifications that could not be delivered to an admin."""
-    pending = get_pending_support_notifications(limit=50)
-    for item in pending:
-        ticket_id = int(item["support_message_id"])
-        admin_id = int(item["admin_id"])
-        alert_key = f"support-delivery-{ticket_id}-{admin_id}"
-        notification = _support_notification(
-            ticket_id,
-            int(item["user_id"]),
-            item["username"] or "Telegram user",
-            item["message"],
-        )
-        try:
-            await context.bot.send_message(chat_id=admin_id, text=notification)
-        except Exception as exc:
-            mark_support_delivery(ticket_id, admin_id, str(exc))
-            create_admin_alert(
-                alert_key,
-                "high",
-                "Support notification delivery failed",
-                f"Ticket #{ticket_id} could not be delivered to admin {admin_id}. "
-                "It remains available in the web support inbox.",
-                "support",
-            )
-            logger.warning(
-                "Support notification retry failed for ticket %s, admin %s: %s",
-                ticket_id, admin_id, exc,
-            )
-        else:
-            mark_support_delivery(ticket_id, admin_id)
-            resolve_admin_alert_by_key(alert_key)
-
-
 # ── /grant (admin only) ───────────────────────────────────────────────────────
 
 async def payments_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1189,96 +999,6 @@ async def mystatus(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ── /subscribers (admin only) ─────────────────────────────────────────────────
-
-async def reply_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    Admin only — reply to a user directly from the bot.
-    Usage: /reply <user_id> <message>
-    Also: if admin replies to a forwarded support message, the bot
-          extracts the user_id from the message and forwards the reply.
-    """
-    uid = update.effective_user.id
-    if not is_admin(uid):
-        await update.effective_message.reply_text("🚫 Admin only.")
-        return
-
-    # ── Case 1: /reply <user_id> <message> ───────────────────────────────────
-    if context.args and len(context.args) >= 2:
-        try:
-            target_id = int(context.args[0])
-            message   = " ".join(context.args[1:])
-        except ValueError:
-            await update.effective_message.reply_text(
-                "Usage: <code>/reply &lt;user_id&gt; &lt;message&gt;</code>",
-                parse_mode=ParseMode.HTML
-            )
-            return
-
-        try:
-            await context.bot.send_message(
-                chat_id=target_id,
-                text=(
-                    "Reply from DUYS Support\n\n"
-                    f"{message}"
-                )
-            )
-            record_latest_support_reply(target_id, uid, message)
-            await update.effective_message.reply_text(
-                f"✅ Reply sent to <code>{target_id}</code>.",
-                parse_mode=ParseMode.HTML
-            )
-        except Exception as e:
-            await update.effective_message.reply_text(
-                f"❌ Failed to send reply: <code>{e}</code>",
-                parse_mode=ParseMode.HTML
-            )
-        return
-
-    # ── Case 2: Admin replies to a forwarded support message ─────────────────
-    # The forwarded support message contains "user_id" in the text
-    reply_to = update.message.reply_to_message if update.message else None
-    if reply_to and reply_to.text:
-        import re
-        # Extract user_id from forwarded support message format:
-        # "👤 User: @username (123456789)"
-        match = re.search(r"\((\d{5,})\)", reply_to.text)
-        if match:
-            target_id = int(match.group(1))
-            ticket_match = re.search(r"Support ticket #(\d+)", reply_to.text)
-            message   = " ".join(context.args) if context.args else update.message.text.replace("/reply", "").strip()
-            if not message:
-                await update.effective_message.reply_text(
-                    "Please include a message after /reply, or use <code>/reply &lt;user_id&gt; &lt;message&gt;</code>",
-                    parse_mode=ParseMode.HTML
-                )
-                return
-            try:
-                await context.bot.send_message(
-                    chat_id=target_id,
-                    text=f"Reply from DUYS Support\n\n{message}",
-                )
-                if ticket_match:
-                    record_support_reply(int(ticket_match.group(1)), uid, message)
-                else:
-                    record_latest_support_reply(target_id, uid, message)
-                await update.effective_message.reply_text(
-                    f"✅ Reply sent to <code>{target_id}</code>.",
-                    parse_mode=ParseMode.HTML
-                )
-            except Exception as e:
-                await update.effective_message.reply_text(
-                    f"❌ Could not send: <code>{e}</code>",
-                    parse_mode=ParseMode.HTML
-                )
-            return
-
-    await update.effective_message.reply_text(
-        "Usage:\n"
-        "  <code>/reply &lt;user_id&gt; &lt;message&gt;</code>\n\n"
-        "Or reply to a forwarded support message with <code>/reply &lt;message&gt;</code>",
-        parse_mode=ParseMode.HTML
-    )
-
 
 async def subscribers(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -2006,6 +1726,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     uid  = query.from_user.id
     data = query.data
+
+    if data.startswith("menu_"):
+        await handle_menu_callback(query, data.removeprefix("menu_"))
+        return
 
     if data == "privacy_delete_confirm":
         delete_account_data(uid)
@@ -3030,30 +2754,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # Reply keyboard button label → callback_data mapping
 REPLY_BUTTON_COMMANDS = {
+    "📈 Trading":      "menu_trading",
+    "💼 Portfolio":    "menu_portfolio",
+    "🧰 Tools":        "menu_tools",
+    "👤 Account":      "menu_account",
+    "🏠 Main Menu":    "menu_home",
     "📊 Dashboard":    "cmd_dashboard",
-    "💰 Balance":      "cmd_balance",
-    "🔗 Referral":     "cmd_referral",
-    "📊 Chart":        "cmd_chart",
     "▶️ Start Trade":  "cmd_start_trade",
-    "⏹ Stop Trade":   "cmd_stop_trade",
-    "📜 History":      "cmd_history",
-    "📈 PnL":          "cmd_pnl",
-    "💊 Health":       "cmd_health",
-    "📋 Summary":      "cmd_summary",
     "⚙️ Settings":     "cmd_settings",
     "🏦 Exchanges":    "cmd_exchanges",
     "💳 Subscribe":    "cmd_subscribe",
-    "🪪 My Status":    "cmd_mystatus",
     "📩 Support":      "cmd_support",
     "❓ Help":          "cmd_help",
-    "🔔 Set Alert":    "cmd_setalert",
-    "🔕 My Alerts":    "cmd_myalerts",
     "👥 Subscribers":  "cmd_subscribers",
-    "🚨 Panic":        "cmd_panic",
     "📴 Close All":   "cmd_close",
-    "📂 Positions":   "cmd_positions",
-    "📡 Signals":     "cmd_signals",
-    "👥 Subscribers":  "cmd_subscribers",
 }
 
 
@@ -3064,7 +2778,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ── Reply keyboard button pressed → route directly to handler ────────────
     if text in REPLY_BUTTON_COMMANDS:
         cb_key = REPLY_BUTTON_COMMANDS[text]
-        if cb_key in BUTTON_MAP:
+        if cb_key.startswith("menu_"):
+            await send_menu(update, context, cb_key.removeprefix("menu_"))
+        elif cb_key in BUTTON_MAP:
             await BUTTON_MAP[cb_key](update, context)
         return
 
@@ -3648,6 +3364,10 @@ def _build_button_map():
         "cmd_help":        _make_cmd(help_cmd),
         "cmd_dashboard":   _make_cmd(dashboard),
         "cmd_referral":    _make_cmd(referral),
+        "cmd_export_data": _make_cmd(privacy_export_cmd),
+        "cmd_revoke_keys": _make_cmd(revoke_credentials_cmd),
+        "cmd_delete_account": _make_cmd(delete_account_cmd),
+        "cmd_payments":    _make_cmd(payments_cmd),
         "cmd_broadcast":   _make_cmd(broadcast),
         "cmd_setalert":    _make_cmd(_ah.setalert),
         "cmd_myalerts":    _make_cmd(_ah.myalerts),
@@ -3663,6 +3383,7 @@ def _build_button_map():
         "cmd_arbitrage":   _make_cmd(arbitrage_cmd),
         "cmd_paper":       _make_cmd(paper_cmd),
         "cmd_paper_stats": _make_cmd(paper_stats_cmd),
+        "cmd_backtest":    _make_cmd(backtest_cmd),
         "cmd_dca":         _make_cmd(dca_cmd),
         "cmd_grid":        _make_cmd(grid_cmd),
         "cmd_analytics":   _make_cmd(analytics_cmd),
