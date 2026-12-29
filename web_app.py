@@ -98,7 +98,9 @@ def _check_rate_limit(key: str, max_requests: int = RATE_LIMIT_MAX) -> bool:
 
 
 def _admin_auth_config() -> tuple[dict, str | None]:
-    from config import ADMIN_IDS, BOT_TOKEN, BOT_USERNAME, FLASK_SECRET_KEY
+    from config import (
+        ADMIN_IDS, ADMIN_READ_ONLY_IDS, BOT_TOKEN, BOT_USERNAME, FLASK_SECRET_KEY,
+    )
 
     secret_key = app.secret_key or FLASK_SECRET_KEY
     if secret_key:
@@ -113,7 +115,8 @@ def _admin_auth_config() -> tuple[dict, str | None]:
     if not secret_key or len(secret_key) < 32:
         return {}, "Configure FLASK_SECRET_KEY with at least 32 characters."
     return {
-        "admin_ids": set(ADMIN_IDS),
+        "admin_ids": set(ADMIN_IDS) | set(ADMIN_READ_ONLY_IDS),
+        "operator_ids": set(ADMIN_IDS),
         "bot_token": BOT_TOKEN,
         "bot_username": BOT_USERNAME,
     }, None
@@ -193,6 +196,22 @@ def _admin_required(view):
             if request.path.startswith("/admin/api/"):
                 return jsonify({"error": "Admin authentication required."}), 401
             return redirect(url_for("admin_login"))
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def _admin_operator_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        auth_config, config_error = _admin_auth_config()
+        if config_error:
+            return jsonify({"error": config_error}), 503
+        try:
+            admin_id = int(session.get("admin_id", 0))
+        except (TypeError, ValueError):
+            admin_id = 0
+        if admin_id not in auth_config["operator_ids"]:
+            return jsonify({"error": "This action requires operator access."}), 403
         return view(*args, **kwargs)
     return wrapped
 
@@ -300,6 +319,9 @@ def admin_telegram_auth():
     session.clear()
     session.permanent = True
     session["admin_id"] = admin_id
+    session["admin_role"] = (
+        "operator" if admin_id in auth_config["operator_ids"] else "read-only"
+    )
     session["csrf_token"] = secrets.token_urlsafe(32)
     return jsonify({"ok": True, "redirect": url_for("admin_dashboard")})
 
@@ -318,6 +340,7 @@ def admin_dashboard():
     return render_template(
         "admin_dashboard.html",
         admin_id=session["admin_id"],
+        admin_role=session.get("admin_role", "operator"),
         csrf_token=session["csrf_token"],
     )
 
@@ -369,8 +392,112 @@ def admin_api_user(user_id: int):
     return jsonify(profile)
 
 
+@app.route("/admin/api/users/<int:user_id>/trading", methods=["POST"])
+@_admin_required
+@_admin_operator_required
+@_csrf_required
+def admin_api_user_trading(user_id: int):
+    from database import set_admin_user_trading, write_admin_audit
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or payload.get("action") not in {"pause", "resume"}:
+        return jsonify({"error": "Action must be 'pause' or 'resume'."}), 400
+    enabled = payload["action"] == "resume"
+    admin_id = int(session["admin_id"])
+    if not set_admin_user_trading(user_id, enabled, admin_id):
+        return jsonify({"error": "User not found."}), 404
+    write_admin_audit(
+        admin_id,
+        "admin_user_trading_resumed" if enabled else "admin_user_trading_paused",
+        {"admin_id": admin_id, "target_user_id": user_id, "enabled": enabled},
+    )
+    return jsonify({"ok": True, "trading_on": enabled})
+
+
+@app.route("/admin/api/users/<int:user_id>/subscription", methods=["POST"])
+@_admin_required
+@_admin_operator_required
+@_csrf_required
+def admin_api_user_subscription(user_id: int):
+    from database import extend_admin_user_subscription, write_admin_audit
+
+    payload = request.get_json(silent=True)
+    months = payload.get("months") if isinstance(payload, dict) else None
+    if isinstance(months, bool) or not isinstance(months, int) or not 1 <= months <= 12:
+        return jsonify({"error": "Months must be an integer from 1 to 12."}), 400
+    try:
+        expiry = extend_admin_user_subscription(user_id, months)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 409
+    if not expiry:
+        return jsonify({"error": "User not found."}), 404
+    admin_id = int(session["admin_id"])
+    write_admin_audit(
+        admin_id,
+        "admin_subscription_extended",
+        {"admin_id": admin_id, "target_user_id": user_id, "months": months},
+    )
+    return jsonify({"ok": True, "expiry": expiry})
+
+
+@app.route("/admin/api/jobs/users/<int:user_id>/close", methods=["POST"])
+@_admin_required
+@_admin_operator_required
+@_csrf_required
+def admin_api_user_close(user_id: int):
+    from admin_jobs import admin_job_runtime_ready, submit_admin_job
+    from database import get_admin_user_profile, set_admin_user_trading, write_admin_audit
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or payload.get("confirmation") != f"CLOSE {user_id}":
+        return jsonify({"error": f"Type CLOSE {user_id} to confirm this operation."}), 400
+    if not get_admin_user_profile(user_id):
+        return jsonify({"error": "User not found."}), 404
+    if not admin_job_runtime_ready():
+        return jsonify({"error": "The Telegram admin job worker is not available."}), 503
+
+    admin_id = int(session["admin_id"])
+    set_admin_user_trading(user_id, False, admin_id)
+    write_admin_audit(
+        admin_id,
+        "admin_user_close_requested",
+        {"admin_id": admin_id, "target_user_id": user_id, "trading_paused": True},
+    )
+    try:
+        job_id = submit_admin_job("close_user", {"user_id": user_id}, admin_id)
+    except RuntimeError as exc:
+        logger.exception("Could not queue admin close for user %s", user_id)
+        return jsonify({"error": str(exc)}), 503
+    return jsonify({"ok": True, "job_id": job_id}), 202
+
+
+@app.route("/admin/api/users/<int:user_id>/exchange-test", methods=["POST"])
+@_admin_required
+@_admin_operator_required
+@_csrf_required
+def admin_api_user_exchange_test(user_id: int):
+    from admin_jobs import admin_job_runtime_ready, submit_admin_job
+    from database import get_admin_user_profile
+
+    profile = get_admin_user_profile(user_id)
+    if not profile:
+        return jsonify({"error": "User not found."}), 404
+    if not profile["user"].get("has_exchange"):
+        return jsonify({"error": "This user has no saved exchange credentials."}), 409
+    if not admin_job_runtime_ready():
+        return jsonify({"error": "The Telegram admin job worker is not available."}), 503
+    try:
+        job_id = submit_admin_job(
+            "exchange_test", {"user_id": user_id}, int(session["admin_id"])
+        )
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
+    return jsonify({"ok": True, "job_id": job_id}), 202
+
+
 @app.route("/admin/api/users/<int:user_id>/access", methods=["POST"])
 @_admin_required
+@_admin_operator_required
 @_csrf_required
 def admin_api_user_access(user_id: int):
     from database import (
@@ -407,6 +534,113 @@ def admin_api_user_access(user_id: int):
     return jsonify({"error": "Action must be 'grant' or 'revoke'."}), 400
 
 
+@app.route("/admin/api/support")
+@_admin_required
+def admin_api_support():
+    from database import list_admin_support_messages
+
+    status = request.args.get("status", "open")
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+        limit = min(50, max(1, int(request.args.get("limit", "25"))))
+        result = list_admin_support_messages(
+            status=status,
+            search=request.args.get("q", ""),
+            limit=limit,
+            offset=(page - 1) * limit,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({
+        **result,
+        "page": page,
+        "limit": limit,
+        "pages": (result["total"] + limit - 1) // limit,
+    })
+
+
+@app.route("/admin/api/support/<int:ticket_id>")
+@_admin_required
+def admin_api_support_ticket(ticket_id: int):
+    from database import get_admin_support_message
+
+    ticket = get_admin_support_message(ticket_id)
+    if not ticket:
+        return jsonify({"error": "Support ticket not found."}), 404
+    return jsonify(ticket)
+
+
+@app.route("/admin/api/support/<int:ticket_id>/reply", methods=["POST"])
+@_admin_required
+@_admin_operator_required
+@_csrf_required
+def admin_api_support_reply(ticket_id: int):
+    from admin_jobs import admin_job_runtime_ready, submit_admin_job
+    from database import get_admin_support_message, write_admin_audit
+
+    ticket = get_admin_support_message(ticket_id)
+    if not ticket:
+        return jsonify({"error": "Support ticket not found."}), 404
+    payload = request.get_json(silent=True)
+    raw_message = payload.get("message") if isinstance(payload, dict) else None
+    if not isinstance(raw_message, str):
+        return jsonify({"error": "Reply must be plain text."}), 400
+    message = raw_message.strip()
+    if (
+        not message
+        or len(message) > 3800
+        or len(message.encode("utf-16-le")) // 2 > 3900
+    ):
+        return jsonify({"error": "Reply must contain 1 to 3800 characters."}), 400
+    if not admin_job_runtime_ready():
+        return jsonify({"error": "The Telegram admin job worker is not available."}), 503
+    admin_id = int(session["admin_id"])
+    write_admin_audit(
+        admin_id,
+        "admin_support_reply_requested",
+        {"admin_id": admin_id, "ticket_id": ticket_id, "message_length": len(message)},
+    )
+    try:
+        job_id = submit_admin_job(
+            "support_reply",
+            {
+                "ticket_id": ticket_id,
+                "user_id": int(ticket["ticket"]["user_id"]),
+                "message": message,
+            },
+            admin_id,
+        )
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
+    return jsonify({"ok": True, "job_id": job_id}), 202
+
+
+@app.route("/admin/api/support/<int:ticket_id>/status", methods=["POST"])
+@_admin_required
+@_admin_operator_required
+@_csrf_required
+def admin_api_support_status(ticket_id: int):
+    from database import set_admin_support_status, write_admin_audit
+
+    payload = request.get_json(silent=True)
+    status = payload.get("status") if isinstance(payload, dict) else None
+    if status not in {"open", "closed"}:
+        return jsonify({"error": "Status must be 'open' or 'closed'."}), 400
+    admin_id = int(session["admin_id"])
+    try:
+        updated = set_admin_support_status(ticket_id, status)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not updated:
+        return jsonify({"error": "Support ticket not found."}), 404
+    write_admin_audit(
+        admin_id,
+        f"admin_support_ticket_{status}",
+        {"admin_id": admin_id, "ticket_id": ticket_id},
+    )
+    return jsonify({"ok": True, "status": status})
+
+
 @app.route("/admin/api/payments")
 @_admin_required
 def admin_api_payments():
@@ -420,8 +654,90 @@ def admin_api_payments():
     return jsonify({"payments": payments})
 
 
+@app.route("/admin/api/revenue")
+@_admin_required
+def admin_api_revenue():
+    from database import get_admin_revenue
+
+    try:
+        days = int(request.args.get("days", "30"))
+        result = get_admin_revenue(days)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(result)
+
+
+@app.route("/admin/api/risk")
+@_admin_required
+def admin_api_risk():
+    from database import get_admin_risk_overview
+
+    return jsonify(get_admin_risk_overview())
+
+
+@app.route("/admin/api/alerts")
+@_admin_required
+def admin_api_alerts():
+    from database import list_admin_alerts
+
+    try:
+        alerts = list_admin_alerts(
+            status=request.args.get("status", "open"),
+            limit=int(request.args.get("limit", "100")),
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"alerts": alerts})
+
+
+@app.route("/admin/api/alerts/<int:alert_id>/resolve", methods=["POST"])
+@_admin_required
+@_admin_operator_required
+@_csrf_required
+def admin_api_resolve_alert(alert_id: int):
+    from database import resolve_admin_alert, write_admin_audit
+
+    admin_id = int(session["admin_id"])
+    if not resolve_admin_alert(alert_id, admin_id):
+        return jsonify({"error": "Open alert not found."}), 404
+    write_admin_audit(
+        admin_id,
+        "admin_alert_resolved",
+        {"admin_id": admin_id, "alert_id": alert_id},
+    )
+    return jsonify({"ok": True})
+
+
+@app.route("/admin/api/exchanges")
+@_admin_required
+def admin_api_exchange_health():
+    from database import list_admin_exchange_health
+
+    try:
+        limit = int(request.args.get("limit", "100"))
+        return jsonify({"exchanges": list_admin_exchange_health(limit)})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/admin/api/scheduler")
+@_admin_required
+def admin_api_scheduler():
+    from metrics import snapshot
+
+    metrics = snapshot()
+    counts = metrics.get("counts", {})
+    return jsonify({
+        "uptime_seconds": metrics.get("uptime_seconds", 0),
+        "scheduler_ticks": counts.get("scheduler_ticks", 0),
+        "scheduler_errors": counts.get("scheduler_errors", 0),
+        "observed_durations": metrics.get("durations", {}),
+    })
+
+
 @app.route("/admin/api/payments/<tx_hash>/<action>", methods=["POST"])
 @_admin_required
+@_admin_operator_required
 @_csrf_required
 def admin_api_payment_action(tx_hash: str, action: str):
     from database import (
@@ -471,6 +787,7 @@ def admin_api_trading():
 
 @app.route("/admin/api/global-trading", methods=["POST"])
 @_admin_required
+@_admin_operator_required
 @_csrf_required
 def admin_api_global_trading():
     from config import GLOBAL_TRADING_ENABLED
@@ -512,10 +829,19 @@ def admin_api_system():
 @app.route("/admin/api/audit")
 @_admin_required
 def admin_api_audit():
-    from database import get_audit_log
+    from database import list_admin_audit_events
 
+    user_id = request.args.get("user_id")
+    if user_id:
+        try:
+            user_id = int(user_id)
+        except ValueError:
+            return jsonify({"error": "User ID must be an integer."}), 400
+    event_type = request.args.get("event", "").strip()
+    if len(event_type) > 100:
+        return jsonify({"error": "Event filter is too long."}), 400
     entries = []
-    for row in get_audit_log(limit=100):
+    for row in list_admin_audit_events(user_id=user_id, event_type=event_type):
         item = dict(row)
         details = item.get("details")
         if isinstance(details, str):
@@ -530,6 +856,7 @@ def admin_api_audit():
 
 @app.route("/admin/api/jobs/broadcast", methods=["POST"])
 @_admin_required
+@_admin_operator_required
 @_csrf_required
 def admin_api_broadcast():
     from admin_jobs import admin_job_runtime_ready, submit_admin_job
@@ -563,6 +890,7 @@ def admin_api_broadcast():
 
 @app.route("/admin/api/jobs/close-all", methods=["POST"])
 @_admin_required
+@_admin_operator_required
 @_csrf_required
 def admin_api_close_all():
     from admin_jobs import admin_job_runtime_ready, submit_admin_job

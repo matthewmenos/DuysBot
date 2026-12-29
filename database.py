@@ -119,8 +119,66 @@ def init_db():
         CREATE TABLE IF NOT EXISTS support_messages (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id    BIGINT,
+            username   TEXT DEFAULT '',
             message    TEXT,
+            status     TEXT DEFAULT 'open',
+            replied_by BIGINT,
+            replied_at TEXT,
+            closed_at  TEXT,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
             sent_at    TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS support_message_deliveries (
+            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+            support_message_id BIGINT NOT NULL,
+            admin_id           BIGINT NOT NULL,
+            status             TEXT DEFAULT 'pending',
+            attempts           INTEGER DEFAULT 0,
+            last_error         TEXT,
+            next_attempt_at    TEXT DEFAULT CURRENT_TIMESTAMP,
+            notified_at        TEXT,
+            UNIQUE(support_message_id, admin_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS support_replies (
+            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+            support_message_id BIGINT NOT NULL,
+            admin_id           BIGINT NOT NULL,
+            message            TEXT NOT NULL,
+            sent_at            TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_support_messages_status_sent_at
+            ON support_messages(status, sent_at);
+        CREATE INDEX IF NOT EXISTS idx_support_replies_ticket
+            ON support_replies(support_message_id, sent_at);
+        CREATE INDEX IF NOT EXISTS idx_support_delivery_retry
+            ON support_message_deliveries(status, next_attempt_at);
+
+        CREATE TABLE IF NOT EXISTS admin_alerts (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            dedup_key   TEXT UNIQUE,
+            severity    TEXT DEFAULT 'medium',
+            title       TEXT NOT NULL,
+            description TEXT NOT NULL,
+            source      TEXT DEFAULT '',
+            status      TEXT DEFAULT 'open',
+            created_at  TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at  TEXT DEFAULT CURRENT_TIMESTAMP,
+            resolved_at TEXT,
+            resolved_by BIGINT
+        );
+        CREATE INDEX IF NOT EXISTS idx_admin_alerts_status_severity
+            ON admin_alerts(status, severity, created_at);
+
+        CREATE TABLE IF NOT EXISTS admin_exchange_health (
+            user_id    BIGINT PRIMARY KEY,
+            exchange   TEXT,
+            is_healthy INTEGER DEFAULT 0,
+            detail     TEXT DEFAULT '',
+            tested_by  BIGINT,
+            tested_at  TEXT DEFAULT CURRENT_TIMESTAMP
         );
 
         CREATE TABLE IF NOT EXISTS trade_confirmations (
@@ -176,6 +234,13 @@ def init_db():
             arb_alerts           INTEGER DEFAULT 1,
             arb_enabled          INTEGER DEFAULT 1,
             arb_symbols          TEXT    DEFAULT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS admin_user_controls (
+            user_id       BIGINT PRIMARY KEY,
+            trading_paused INTEGER DEFAULT 0,
+            updated_by    BIGINT,
+            updated_at    TEXT DEFAULT CURRENT_TIMESTAMP
         );
 
         CREATE TABLE IF NOT EXISTS exchange_creds (
@@ -400,6 +465,12 @@ def init_db():
             "ALTER TABLE subscriptions ALTER COLUMN user_id TYPE BIGINT",
             "ALTER TABLE trades ALTER COLUMN user_id TYPE BIGINT",
             "ALTER TABLE support_messages ALTER COLUMN user_id TYPE BIGINT",
+            "ALTER TABLE support_messages ADD COLUMN username TEXT DEFAULT ''",
+            "ALTER TABLE support_messages ADD COLUMN status TEXT DEFAULT 'open'",
+            "ALTER TABLE support_messages ADD COLUMN replied_by BIGINT",
+            "ALTER TABLE support_messages ADD COLUMN replied_at TEXT",
+            "ALTER TABLE support_messages ADD COLUMN closed_at TEXT",
+            "ALTER TABLE support_messages ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP",
             "ALTER TABLE trade_confirmations ALTER COLUMN user_id TYPE BIGINT",
             "ALTER TABLE referrals ALTER COLUMN referrer_id TYPE BIGINT",
             "ALTER TABLE referrals ALTER COLUMN referred_id TYPE BIGINT",
@@ -845,6 +916,10 @@ def get_all_trading_users():
             JOIN user_settings s ON u.user_id = s.user_id
             WHERE s.trading_on=1
               AND u.api_key != ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM admin_user_controls c
+                  WHERE c.user_id=u.user_id AND c.trading_paused=1
+              )
               AND (u.granted=1 OR (u.sub_expiry IS NOT NULL AND u.sub_expiry > ?))
         """, (now,)).fetchall()
     result = []
@@ -857,9 +932,474 @@ def get_all_trading_users():
     return result
 
 
-def save_support_message(user_id: int, message: str):
+def save_support_message(user_id: int, message: str, username: str = "") -> int:
     with get_conn() as conn:
-        conn.execute("INSERT INTO support_messages (user_id, message) VALUES (?, ?)", (user_id, message))
+        row = conn.execute(
+            "INSERT INTO support_messages (user_id, username, message) "
+            "VALUES (?, ?, ?) RETURNING id",
+            (user_id, str(username)[:128], str(message)[:4000]),
+        ).fetchone()
+    return int(row["id"])
+
+
+def create_support_deliveries(support_message_id: int, admin_ids: list[int]) -> None:
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    with get_conn() as conn:
+        for admin_id in sorted(set(int(value) for value in admin_ids)):
+            conn.execute("""
+                INSERT OR IGNORE INTO support_message_deliveries
+                    (support_message_id, admin_id, status, next_attempt_at)
+                VALUES (?, ?, 'pending', ?)
+            """, (support_message_id, admin_id, now))
+
+
+def get_pending_support_notifications(limit: int = 50) -> list:
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    limit = max(1, min(int(limit), 200))
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT d.support_message_id, d.admin_id, d.attempts,
+                   m.user_id, m.username, m.message
+            FROM support_message_deliveries d
+            JOIN support_messages m ON m.id=d.support_message_id
+            WHERE d.status='pending' AND d.next_attempt_at <= ?
+            ORDER BY d.next_attempt_at, d.id
+            LIMIT ?
+        """, (now, limit)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def mark_support_delivery(
+    support_message_id: int, admin_id: int, error: str | None = None
+) -> bool:
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with get_conn() as conn:
+        row = conn.execute("""
+            SELECT attempts FROM support_message_deliveries
+            WHERE support_message_id=? AND admin_id=?
+        """, (support_message_id, admin_id)).fetchone()
+        if not row:
+            return False
+        if error is None:
+            conn.execute("""
+                UPDATE support_message_deliveries
+                SET status='delivered', attempts=attempts+1, last_error=NULL,
+                    notified_at=?, next_attempt_at=?
+                WHERE support_message_id=? AND admin_id=?
+            """, (
+                now.isoformat(), now.isoformat(), support_message_id, admin_id,
+            ))
+        else:
+            attempts = int(row["attempts"] or 0) + 1
+            delay_seconds = min(60 * (2 ** min(attempts, 8)), 21600)
+            retry_at = (now + timedelta(seconds=delay_seconds)).isoformat()
+            conn.execute("""
+                UPDATE support_message_deliveries
+                SET status='pending', attempts=?, last_error=?, next_attempt_at=?
+                WHERE support_message_id=? AND admin_id=?
+            """, (
+                attempts, str(error)[:500], retry_at, support_message_id, admin_id,
+            ))
+    return True
+
+
+def list_admin_support_messages(
+    status: str = "open", search: str = "", limit: int = 25, offset: int = 0
+) -> dict:
+    if status not in {"open", "replied", "closed", "all"}:
+        raise ValueError("Unsupported support ticket status")
+    limit = max(1, min(int(limit), 50))
+    offset = max(0, int(offset))
+    search = str(search or "").strip()[:100]
+    pattern = f"%{search}%"
+    with get_conn() as conn:
+        total = conn.execute("""
+            SELECT COUNT(*) AS total
+            FROM support_messages m
+            WHERE (?='all' OR m.status=?)
+              AND (?='' OR CAST(m.user_id AS TEXT) LIKE ?
+                   OR COALESCE(m.username, '') LIKE ? OR m.message LIKE ?)
+        """, (status, status, search, pattern, pattern, pattern)).fetchone()["total"]
+        rows = conn.execute("""
+            SELECT m.id, m.user_id, COALESCE(m.username, '') AS username,
+                   m.message, m.status, m.sent_at, m.updated_at,
+                   (SELECT COUNT(*) FROM support_replies r
+                    WHERE r.support_message_id=m.id) AS reply_count,
+                   (SELECT COUNT(*) FROM support_message_deliveries d
+                    WHERE d.support_message_id=m.id AND d.status='delivered')
+                       AS notified_admins,
+                   (SELECT COUNT(*) FROM support_message_deliveries d
+                    WHERE d.support_message_id=m.id AND d.status='pending')
+                       AS pending_admin_notifications
+            FROM support_messages m
+            WHERE (?='all' OR m.status=?)
+              AND (?='' OR CAST(m.user_id AS TEXT) LIKE ?
+                   OR COALESCE(m.username, '') LIKE ? OR m.message LIKE ?)
+            ORDER BY m.sent_at DESC LIMIT ? OFFSET ?
+        """, (
+            status, status, search, pattern, pattern, pattern, limit, offset,
+        )).fetchall()
+    return {"total": int(total or 0), "tickets": [dict(row) for row in rows]}
+
+
+def get_admin_support_message(support_message_id: int) -> dict | None:
+    with get_conn() as conn:
+        ticket = conn.execute("""
+            SELECT m.id, m.user_id, COALESCE(m.username, '') AS username,
+                   m.message, m.status, m.sent_at, m.updated_at, m.replied_by,
+                   m.replied_at, m.closed_at, u.created_at AS user_created_at,
+                   u.granted, u.sub_expiry, u.exchange,
+                   CASE WHEN u.api_key IS NOT NULL AND u.api_key != ''
+                       THEN 1 ELSE 0 END AS has_exchange
+            FROM support_messages m
+            LEFT JOIN users u ON u.user_id=m.user_id
+            WHERE m.id=?
+        """, (support_message_id,)).fetchone()
+        if not ticket:
+            return None
+        replies = conn.execute("""
+            SELECT id, admin_id, message, sent_at
+            FROM support_replies
+            WHERE support_message_id=? ORDER BY sent_at, id
+        """, (support_message_id,)).fetchall()
+        deliveries = conn.execute("""
+            SELECT admin_id, status, attempts, last_error, notified_at
+            FROM support_message_deliveries
+            WHERE support_message_id=? ORDER BY admin_id
+        """, (support_message_id,)).fetchall()
+    return {
+        "ticket": dict(ticket),
+        "replies": [dict(row) for row in replies],
+        "deliveries": [dict(row) for row in deliveries],
+    }
+
+
+def record_support_reply(
+    support_message_id: int, admin_id: int, message: str
+) -> bool:
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    with get_conn() as conn:
+        exists = conn.execute(
+            "SELECT id FROM support_messages WHERE id=?",
+            (support_message_id,),
+        ).fetchone()
+        if not exists:
+            return False
+        conn.execute("""
+            INSERT INTO support_replies (support_message_id, admin_id, message)
+            VALUES (?, ?, ?)
+        """, (support_message_id, admin_id, str(message)[:4000]))
+        conn.execute("""
+            UPDATE support_messages
+            SET status='replied', replied_by=?, replied_at=?, updated_at=?
+            WHERE id=?
+        """, (admin_id, now, now, support_message_id))
+    return True
+
+
+def record_latest_support_reply(user_id: int, admin_id: int, message: str) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("""
+            SELECT id FROM support_messages
+            WHERE user_id=? AND status IN ('open', 'replied')
+            ORDER BY sent_at DESC, id DESC LIMIT 1
+        """, (user_id,)).fetchone()
+    return bool(row and record_support_reply(int(row["id"]), admin_id, message))
+
+
+def set_admin_support_status(support_message_id: int, status: str) -> bool:
+    if status not in {"open", "closed"}:
+        raise ValueError("Unsupported support ticket status")
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    closed_at = now if status == "closed" else None
+    with get_conn() as conn:
+        cur = conn.execute("""
+            UPDATE support_messages
+            SET status=?, closed_at=?, updated_at=?
+            WHERE id=?
+        """, (status, closed_at, now, support_message_id))
+        updated = cur.rowcount > 0
+    return updated
+
+
+def create_admin_alert(
+    dedup_key: str, severity: str, title: str, description: str, source: str
+) -> int:
+    if severity not in {"low", "medium", "high", "critical"}:
+        raise ValueError("Unsupported alert severity")
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    with get_conn() as conn:
+        conn.execute("""
+            INSERT OR IGNORE INTO admin_alerts
+                (dedup_key, severity, title, description, source, status,
+                 created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 'open', ?, ?)
+        """, (dedup_key, severity, title, description[:2000], source, now, now))
+        conn.execute("""
+            UPDATE admin_alerts
+            SET severity=?, title=?, description=?, source=?, status='open',
+                updated_at=?, resolved_at=NULL, resolved_by=NULL
+            WHERE dedup_key=?
+        """, (severity, title, description[:2000], source, now, dedup_key))
+        row = conn.execute(
+            "SELECT id FROM admin_alerts WHERE dedup_key=?", (dedup_key,)
+        ).fetchone()
+    return int(row["id"])
+
+
+def list_admin_alerts(status: str = "open", limit: int = 100) -> list:
+    if status not in {"open", "resolved", "all"}:
+        raise ValueError("Unsupported alert status")
+    limit = max(1, min(int(limit), 200))
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT id, severity, title, description, source, status,
+                   created_at, updated_at, resolved_at, resolved_by
+            FROM admin_alerts
+            WHERE (?='all' OR status=?)
+            ORDER BY CASE severity
+                WHEN 'critical' THEN 0 WHEN 'high' THEN 1
+                WHEN 'medium' THEN 2 ELSE 3 END,
+                created_at DESC
+            LIMIT ?
+        """, (status, status, limit)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def resolve_admin_alert(alert_id: int, admin_id: int) -> bool:
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    with get_conn() as conn:
+        cur = conn.execute("""
+            UPDATE admin_alerts
+            SET status='resolved', resolved_at=?, resolved_by=?, updated_at=?
+            WHERE id=? AND status='open'
+        """, (now, admin_id, now, alert_id))
+        updated = cur.rowcount > 0
+    return updated
+
+
+def resolve_admin_alert_by_key(dedup_key: str) -> bool:
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    with get_conn() as conn:
+        cur = conn.execute("""
+            UPDATE admin_alerts SET status='resolved', resolved_at=?, updated_at=?
+            WHERE dedup_key=? AND status='open'
+        """, (now, now, dedup_key))
+        updated = cur.rowcount > 0
+    return updated
+
+
+def record_admin_exchange_health(
+    user_id: int, exchange: str, is_healthy: bool, detail: str, tested_by: int
+) -> None:
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    with get_conn() as conn:
+        conn.execute("""
+            INSERT INTO admin_exchange_health
+                (user_id, exchange, is_healthy, detail, tested_by, tested_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                exchange=excluded.exchange, is_healthy=excluded.is_healthy,
+                detail=excluded.detail, tested_by=excluded.tested_by,
+                tested_at=excluded.tested_at
+        """, (
+            user_id, exchange, int(is_healthy), str(detail)[:500], tested_by, now,
+        ))
+
+
+def list_admin_exchange_health(limit: int = 100) -> list:
+    limit = max(1, min(int(limit), 200))
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT u.user_id, u.username, u.exchange,
+                   CASE WHEN u.api_key IS NOT NULL AND u.api_key != ''
+                       THEN 1 ELSE 0 END AS has_exchange,
+                   h.is_healthy, h.detail, h.tested_by, h.tested_at
+            FROM users u
+            LEFT JOIN admin_exchange_health h ON h.user_id=u.user_id
+            WHERE u.api_key IS NOT NULL AND u.api_key != ''
+            ORDER BY h.tested_at DESC, u.user_id
+            LIMIT ?
+        """, (limit,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_admin_revenue(days: int = 30) -> dict:
+    days = max(7, min(int(days), 365))
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    since = (now - timedelta(days=days - 1)).date().isoformat()
+    with get_conn() as conn:
+        totals = conn.execute("""
+            SELECT COUNT(*) AS confirmed_count,
+                   COUNT(DISTINCT user_id) AS paying_users,
+                   COALESCE(SUM(amount_usdt), 0) AS revenue
+            FROM crypto_payments
+            WHERE status='confirmed' AND substr(created_at, 1, 10) >= ?
+        """, (since,)).fetchone()
+        user_total = conn.execute("SELECT COUNT(*) AS total FROM users").fetchone()["total"]
+        pending = conn.execute("""
+            SELECT COUNT(*) AS total FROM crypto_payments WHERE status='pending'
+        """).fetchone()["total"]
+        series = conn.execute("""
+            SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS payments,
+                   COALESCE(SUM(amount_usdt), 0) AS revenue
+            FROM crypto_payments
+            WHERE status='confirmed' AND substr(created_at, 1, 10) >= ?
+            GROUP BY substr(created_at, 1, 10) ORDER BY day
+        """, (since,)).fetchall()
+        expiring = conn.execute("""
+            SELECT COUNT(*) AS total FROM users
+            WHERE granted=0 AND sub_expiry IS NOT NULL
+              AND sub_expiry >= ? AND sub_expiry <= ?
+        """, (
+            now.isoformat(),
+            (now + timedelta(days=7)).isoformat(),
+        )).fetchone()["total"]
+    total_users = int(user_total or 0)
+    paying_users = int(totals["paying_users"] or 0)
+    return {
+        "days": days,
+        "confirmed_count": int(totals["confirmed_count"] or 0),
+        "paying_users": paying_users,
+        "total_users": total_users,
+        "conversion_pct": round(paying_users / total_users * 100, 2) if total_users else 0,
+        "revenue": round(float(totals["revenue"] or 0), 2),
+        "pending_payments": int(pending or 0),
+        "expiring_subscriptions_7d": int(expiring or 0),
+        "daily": [
+            {
+                "day": row["day"],
+                "payments": int(row["payments"] or 0),
+                "revenue": round(float(row["revenue"] or 0), 2),
+            }
+            for row in series
+        ],
+    }
+
+
+def get_admin_risk_overview() -> dict:
+    with get_conn() as conn:
+        summary = conn.execute("""
+            SELECT COUNT(*) AS positions,
+                   COUNT(DISTINCT user_id) AS users,
+                   COALESCE(SUM(amount), 0) AS exposure
+            FROM trades WHERE status='open'
+        """).fetchone()
+        by_symbol = conn.execute("""
+            SELECT symbol, COUNT(*) AS positions,
+                   COUNT(DISTINCT user_id) AS users,
+                   COALESCE(SUM(amount), 0) AS exposure
+            FROM trades WHERE status='open'
+            GROUP BY symbol ORDER BY exposure DESC LIMIT 25
+        """).fetchall()
+        top_users = conn.execute("""
+            SELECT t.user_id, u.username, COUNT(*) AS positions,
+                   COALESCE(SUM(t.amount), 0) AS exposure,
+                   COALESCE(s.max_total_exposure_usdt, 0) AS max_total_exposure,
+                   COALESCE(s.max_daily_drawdown_pct, 0) AS daily_drawdown_limit
+            FROM trades t
+            LEFT JOIN users u ON u.user_id=t.user_id
+            LEFT JOIN user_settings s ON s.user_id=t.user_id
+            WHERE t.status='open'
+            GROUP BY t.user_id, u.username, s.max_total_exposure_usdt,
+                     s.max_daily_drawdown_pct
+            ORDER BY exposure DESC LIMIT 25
+        """).fetchall()
+    return {
+        "positions": int(summary["positions"] or 0),
+        "users": int(summary["users"] or 0),
+        "exposure": round(float(summary["exposure"] or 0), 4),
+        "by_symbol": [
+            {**dict(row), "exposure": round(float(row["exposure"] or 0), 4)}
+            for row in by_symbol
+        ],
+        "top_users": [
+            {**dict(row), "exposure": round(float(row["exposure"] or 0), 4)}
+            for row in top_users
+        ],
+    }
+
+
+def set_admin_user_trading(
+    user_id: int, enabled: bool, admin_id: int | None = None
+) -> bool:
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    with get_conn() as conn:
+        exists = conn.execute(
+            "SELECT user_id FROM users WHERE user_id=?", (user_id,)
+        ).fetchone()
+        if not exists:
+            return False
+        conn.execute(
+            "INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)",
+            (user_id,),
+        )
+        conn.execute("""
+            UPDATE user_settings
+            SET trading_on=?
+            WHERE user_id=?
+        """, (int(enabled), user_id))
+        conn.execute("""
+            INSERT INTO admin_user_controls
+                (user_id, trading_paused, updated_by, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                trading_paused=excluded.trading_paused,
+                updated_by=excluded.updated_by,
+                updated_at=excluded.updated_at
+        """, (user_id, int(not enabled), admin_id, now))
+    return True
+
+
+def extend_admin_user_subscription(user_id: int, months: int) -> str | None:
+    months = int(months)
+    if not 1 <= months <= 12:
+        raise ValueError("Subscription extension must be between 1 and 12 months")
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT granted, sub_expiry FROM users WHERE user_id=?",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return None
+        if int(row["granted"] or 0) == 1 or row["sub_expiry"] == "lifetime":
+            raise ValueError("Lifetime access cannot be extended")
+        base = now
+        if row["sub_expiry"]:
+            try:
+                current = datetime.fromisoformat(row["sub_expiry"])
+                if current > now:
+                    base = current
+            except ValueError:
+                pass
+        expiry = (base + timedelta(days=30 * months)).isoformat()
+        conn.execute(
+            "UPDATE users SET sub_expiry=? WHERE user_id=?",
+            (expiry, user_id),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)",
+            (user_id,),
+        )
+    return expiry
+
+
+def list_admin_audit_events(
+    user_id: int | None = None,
+    event_type: str = "",
+    limit: int = 100,
+) -> list:
+    limit = max(1, min(int(limit), 200))
+    event_type = str(event_type or "").strip()[:100]
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT * FROM audit_log
+            WHERE (?=0 OR user_id=?)
+              AND (?='' OR event_type=?)
+            ORDER BY created_at DESC LIMIT ?
+        """, (int(user_id or 0), int(user_id or 0), event_type, event_type, limit)).fetchall()
+    return [dict(row) for row in rows]
 
 
 def get_pnl_summary(user_id: int):
@@ -2260,6 +2800,10 @@ def get_admin_overview_stats() -> dict:
             FROM user_settings s
             JOIN users u ON u.user_id=s.user_id
             WHERE s.trading_on=1 AND u.api_key != ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM admin_user_controls c
+                  WHERE c.user_id=u.user_id AND c.trading_paused=1
+              )
               AND (u.granted=1 OR (u.sub_expiry IS NOT NULL AND u.sub_expiry > ?))
         """, (now.isoformat(),)).fetchone()
         trade_stats = conn.execute("""
@@ -2331,10 +2875,13 @@ def list_admin_users(search: str = "", limit: int = 25, offset: int = 0) -> dict
                        THEN 1 ELSE 0 END AS access_active,
                    CASE WHEN u.api_key IS NOT NULL AND u.api_key != ''
                        THEN 1 ELSE 0 END AS has_exchange,
-                   COALESCE(s.trading_on, 0) AS trading_on,
+                   CASE WHEN COALESCE(c.trading_paused, 0)=1 THEN 0
+                        ELSE COALESCE(s.trading_on, 0) END AS trading_on,
+                   COALESCE(c.trading_paused, 0) AS admin_trading_paused,
                    COALESCE(t.open_trades, 0) AS open_trades
             FROM users u
             LEFT JOIN user_settings s ON s.user_id=u.user_id
+            LEFT JOIN admin_user_controls c ON c.user_id=u.user_id
             LEFT JOIN (
                 SELECT user_id, COUNT(*) AS open_trades
                 FROM trades WHERE status='open' GROUP BY user_id
@@ -2365,7 +2912,10 @@ def get_admin_user_profile(user_id: int) -> dict | None:
         settings = conn.execute("""
             SELECT symbol, trade_mode, trade_amount, trading_on, confirm_trades,
                    trading_kill_switch, max_total_exposure_usdt,
-                   max_symbol_exposure_usdt
+                   max_symbol_exposure_usdt,
+                   COALESCE((SELECT trading_paused FROM admin_user_controls
+                             WHERE user_id=user_settings.user_id), 0)
+                       AS admin_trading_paused
             FROM user_settings WHERE user_id=?
         """, (user_id,)).fetchone()
         trade_stats = conn.execute("""

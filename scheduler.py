@@ -167,6 +167,11 @@ async def start_scheduler(context: ContextTypes.DEFAULT_TYPE):
     global _suggestion_counter, _key_check_counter, _arb_counter
     import time
     from metrics import increment, observe
+
+    def record_error(label, error):
+        increment("scheduler_errors")
+        logger.error("%s error: %s", label, error)
+
     tick_started = time.monotonic()
     increment("scheduler_ticks")
     _suggestion_counter += 1
@@ -178,55 +183,55 @@ async def start_scheduler(context: ContextTypes.DEFAULT_TYPE):
         try:
             await process_user(context, user)
         except Exception as e:
-            logger.error(f"Trading error user {user['user_id']}: {e}")
+            record_error(f"Trading error user {user['user_id']}", e)
             await report_error_to_admin(context, e, f"process_user uid={user['user_id']}")
 
     # 2. Price alerts
     try:
         await check_price_alerts(context)
     except Exception as e:
-        logger.error(f"Alert error: {e}")
+        record_error("Alert", e)
 
     # 3. Signal suggestions (every 5 min)
     if _suggestion_counter % SUGGESTION_INTERVAL == 0:
         try:
             await run_signal_suggestions(context)
         except Exception as e:
-            logger.error(f"Suggestion error: {e}")
+            record_error("Suggestion", e)
 
     # 4. Daily PnL reports
     try:
         await send_daily_reports(context)
     except Exception as e:
-        logger.error(f"Daily report error: {e}")
+        record_error("Daily report", e)
 
     # 5. API key expiry checks (every 10 min)
     if _key_check_counter % KEY_CHECK_INTERVAL == 0:
         try:
             await check_api_key_expiry(context)
         except Exception as e:
-            logger.error(f"Key expiry check error: {e}")
+            record_error("Key expiry check", e)
             await report_error_to_admin(context, e, "check_api_key_expiry")
 
     # 6. Confirmation timeouts
     try:
         await expire_pending_confirmations(context)
     except Exception as e:
-        logger.error(f"Confirmation timeout error: {e}")
+        record_error("Confirmation timeout", e)
 
     # 7. Subscription renewal reminders (every 10 min)
     if _key_check_counter % KEY_CHECK_INTERVAL == 0:
         try:
             await send_renewal_reminders(context)
         except Exception as e:
-            logger.error(f"Renewal reminder error: {e}")
+            record_error("Renewal reminder", e)
 
     # 8. Daily database backup (every 24 hours = 1440 ticks)
     if _suggestion_counter % 1440 == 0:
         try:
             await run_db_backup(context)
         except Exception as e:
-            logger.error(f"DB backup error: {e}")
+            record_error("DB backup", e)
             await report_error_to_admin(context, e, "run_db_backup")
 
     # 9. SL warning check (every 5 min)
@@ -234,45 +239,45 @@ async def start_scheduler(context: ContextTypes.DEFAULT_TYPE):
         try:
             await check_sl_warnings(context)
         except Exception as e:
-            logger.error(f"SL warning check error: {e}")
+            record_error("SL warning check", e)
 
     # 10. Arbitrage scan (every 3 min)
     if _arb_counter % ARB_SCAN_INTERVAL == 0:
         try:
             await run_arbitrage_notifications(context)
         except Exception as e:
-            logger.error(f"Arbitrage scan error: {e}")
+            record_error("Arbitrage scan", e)
 
     # 11. DCA orders (every tick)
     try:
         await run_dca_orders(context)
     except Exception as e:
-        logger.error(f"DCA error: {e}")
+        record_error("DCA", e)
         await report_error_to_admin(context, e, "run_dca_orders")
 
     # 12. Grid monitor (every tick)
     try:
         await run_grid_monitor(context)
     except Exception as e:
-        logger.error(f"Grid error: {e}")
+        record_error("Grid", e)
 
     # 13. Smart orders (every tick)
     try:
         await run_smart_orders(context)
     except Exception as e:
-        logger.error(f"Smart orders error: {e}")
+        record_error("Smart orders", e)
 
     # 14. Paper trade TP/SL monitor (every tick)
     try:
         await run_paper_monitor(context)
     except Exception as e:
-        logger.error(f"Paper monitor error: {e}")
+        record_error("Paper monitor", e)
 
     # 15. TradingView webhook queue drain (every tick)
     try:
         await drain_tv_queue(context)
     except Exception as e:
-        logger.error(f"TV queue error: {e}")
+        record_error("TV queue", e)
     observe("scheduler_tick_ms", (time.monotonic() - tick_started) * 1000)
 
 

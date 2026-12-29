@@ -204,6 +204,19 @@ input:focus, select:focus, textarea:focus { border-color: #77a88a; box-shadow: 0
 .form-foot { align-items: center; color: var(--muted); display: flex; font-size: 10px; justify-content: space-between; margin: 0 0 16px; }
 .check-row { align-items: center; display: flex; gap: 8px; }
 .check-row input { min-height: 0; }
+.support-toolbar { align-items: center; display: flex; flex-wrap: wrap; gap: 9px; margin-bottom: 16px; }
+.support-toolbar label { color: var(--muted); font-size: 11px; font-weight: 700; }
+.support-toolbar input { flex: 1; min-width: 180px; }
+.support-layout { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr) minmax(280px, 1.1fr); }
+.support-thread { background: #fbfcfa; border: 1px solid var(--line); border-radius: 12px; min-height: 220px; padding: 16px; }
+.support-thread .panel-heading { margin-bottom: 8px; }
+.support-thread .panel-heading h2 { font-size: 21px; }
+.support-message, .support-reply { background: white; border: 1px solid var(--line); border-radius: 9px; line-height: 1.6; margin: 12px 0; overflow-wrap: anywhere; padding: 12px; white-space: pre-wrap; }
+.support-reply strong { color: var(--green-dark); display: block; font-size: 10px; margin-bottom: 8px; }
+.support-reply p { margin: 0; }
+.support-reply-form { display: grid; gap: 9px; margin-top: 16px; }
+.support-reply-form textarea { line-height: 1.55; padding: 10px; resize: vertical; width: 100%; }
+.support-reply-form button { justify-self: start; }
 .notice { border: 1px solid transparent; border-radius: 10px; font-size: 12px; line-height: 1.5; padding: 12px 14px; }
 .notice-error { background: var(--red-soft); border-color: #f0d0cb; color: #8d302b; }
 .global-error { margin-bottom: 18px; }
@@ -242,6 +255,7 @@ input:focus, select:focus, textarea:focus { border-color: #77a88a; box-shadow: 0
   .panel { padding: 15px; }
   .control-panel { align-items: flex-start; flex-direction: column; }
   .detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .support-layout { grid-template-columns: 1fr; }
   .form-foot { align-items: flex-start; flex-direction: column; gap: 10px; }
   .danger-panel .action-row { align-items: stretch; flex-direction: column; }
   .danger-panel .action-row input { max-width: none; }

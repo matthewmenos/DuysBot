@@ -12,14 +12,14 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
   <script defer src="{{ url_for('static', filename='admin.js') }}"></script>
 </head>
-<body class="admin-page">
+<body class="admin-page" data-admin-role="{{ admin_role }}">
   <header class="admin-topbar">
     <a class="admin-brand" href="/admin" aria-label="DUYS admin home">
       <span class="admin-brand-icon" aria-hidden="true">D</span>
       <span>DUYS <small>CONTROL ROOM</small></span>
     </a>
     <div class="topbar-actions">
-      <span class="admin-identity">Telegram admin <strong>{{ admin_id }}</strong></span>
+      <span class="admin-identity">Telegram {{ admin_role }} <strong>{{ admin_id }}</strong></span>
       <form method="post" action="{{ url_for('admin_logout') }}">
         <input type="hidden" name="csrf" value="{{ csrf_token }}">
         <button class="button button-quiet" type="submit">Sign out</button>
@@ -34,7 +34,12 @@
         <button class="nav-item is-active" data-section="overview" type="button">Overview</button>
         <button class="nav-item" data-section="users" type="button">Users</button>
         <button class="nav-item" data-section="payments" type="button">Payments</button>
+        <button class="nav-item" data-section="revenue" type="button">Revenue</button>
         <button class="nav-item" data-section="trading" type="button">Trading</button>
+        <button class="nav-item" data-section="risk" type="button">Risk</button>
+        <button class="nav-item" data-section="exchanges" type="button">Exchange health</button>
+        <button class="nav-item" data-section="support" type="button">Support inbox</button>
+        <button class="nav-item" data-section="alerts" type="button">Alerts</button>
         <button class="nav-item" data-section="system" type="button">System health</button>
         <button class="nav-item" data-section="audit" type="button">Audit log</button>
         <button class="nav-item" data-section="broadcast" type="button">Broadcast</button>
@@ -109,6 +114,15 @@
         </div>
       </section>
 
+      <section class="admin-section" id="section-revenue">
+        <div class="section-heading"><div><p class="eyebrow">SUBSCRIPTION OPERATIONS</p><h1>Revenue</h1><p class="section-copy">Recorded confirmed payments, subscriber conversion, pending reviews, and upcoming expiries.</p></div>
+          <label class="filter-row">Period <select id="revenue-days"><option value="30">30 days</option><option value="90">90 days</option><option value="365">365 days</option></select></label>
+        </div>
+        <div class="metric-grid" id="revenue-cards"></div>
+        <article class="panel"><div class="panel-heading"><div><p class="eyebrow">DAILY SUMMARY</p><h2>Confirmed revenue</h2></div></div>
+          <div class="table-wrap"><table><thead><tr><th>Date</th><th>Payments</th><th>Revenue</th></tr></thead><tbody id="revenue-table"></tbody></table></div></article>
+      </section>
+
       <section class="admin-section" id="section-trading">
         <div class="section-heading"><div><p class="eyebrow">LIVE OPERATIONS</p><h1>Trading</h1><p class="section-copy">Monitor positions and manage the platform-wide live-trading gate.</p></div></div>
         <article class="panel control-panel">
@@ -134,17 +148,57 @@
         </article>
       </section>
 
+      <section class="admin-section" id="section-risk">
+        <div class="section-heading"><div><p class="eyebrow">EXPOSURE MONITORING</p><h1>Risk overview</h1><p class="section-copy">Current open-position exposure grouped by market and account. This is a monitoring view, not a liquidation estimate.</p></div><button class="button button-outline" data-refresh type="button">Refresh</button></div>
+        <div class="metric-grid" id="risk-cards"></div>
+        <div class="content-grid">
+          <article class="panel"><div class="panel-heading"><div><p class="eyebrow">MARKET EXPOSURE</p><h2>By symbol</h2></div></div>
+            <div class="table-wrap"><table><thead><tr><th>Symbol</th><th>Positions</th><th>Users</th><th>Exposure</th></tr></thead><tbody id="risk-symbols"></tbody></table></div></article>
+          <article class="panel"><div class="panel-heading"><div><p class="eyebrow">LARGEST ACCOUNTS</p><h2>By user</h2></div></div>
+            <div class="table-wrap"><table><thead><tr><th>User</th><th>Positions</th><th>Exposure</th><th>Limit</th></tr></thead><tbody id="risk-users"></tbody></table></div></article>
+        </div>
+      </section>
+
+      <section class="admin-section" id="section-exchanges">
+        <div class="section-heading"><div><p class="eyebrow">CREDENTIAL CONNECTIVITY</p><h1>Exchange health</h1><p class="section-copy">Read-only balance connectivity tests. Credentials are never shown or returned.</p></div><button class="button button-outline" data-refresh type="button">Refresh</button></div>
+        <article class="panel"><div class="table-wrap"><table><thead><tr><th>User</th><th>Exchange</th><th>Last result</th><th>Tested</th><th></th></tr></thead><tbody id="exchange-health-table"></tbody></table></div></article>
+      </section>
+
+      <section class="admin-section" id="section-support">
+        <div class="section-heading"><div><p class="eyebrow">CUSTOMER CARE</p><h1>Support inbox</h1><p class="section-copy">Tickets are stored even when Telegram delivery fails. Failed admin DMs are retried and surfaced as alerts.</p></div></div>
+        <div class="panel">
+          <div class="support-toolbar">
+            <label for="support-status">Ticket status</label><select id="support-status"><option value="open">Open</option><option value="replied">Replied</option><option value="closed">Closed</option><option value="all">All tickets</option></select>
+            <input id="support-search" type="search" maxlength="100" placeholder="Search ID, username, or message">
+            <button class="button button-outline" id="support-search-button" type="button">Search</button>
+          </div>
+          <div class="support-layout">
+            <div class="table-wrap"><table><thead><tr><th>Ticket</th><th>User</th><th>Status</th><th>Replies</th><th>Delivery</th><th></th></tr></thead><tbody id="support-table"></tbody></table></div>
+            <article class="support-thread" id="support-thread"><p class="empty-state">Select a support ticket to view its conversation.</p></article>
+          </div>
+        </div>
+      </section>
+
+      <section class="admin-section" id="section-alerts">
+        <div class="section-heading"><div><p class="eyebrow">INCIDENT RESPONSE</p><h1>Alerts</h1><p class="section-copy">Operational issues and notification failures requiring review.</p></div>
+          <label class="filter-row">Show <select id="alert-status"><option value="open">Open</option><option value="resolved">Resolved</option><option value="all">All</option></select></label>
+        </div>
+        <article class="panel"><div class="table-wrap"><table><thead><tr><th>Severity</th><th>Alert</th><th>Source</th><th>Updated</th><th></th></tr></thead><tbody id="alerts-table"></tbody></table></div></article>
+      </section>
+
       <section class="admin-section" id="section-system">
         <div class="section-heading"><div><p class="eyebrow">SERVICE STATUS</p><h1>System health</h1><p class="section-copy">In-process service counters and available encrypted database backups.</p></div></div>
         <div class="content-grid">
           <article class="panel"><div class="panel-heading"><div><p class="eyebrow">RUNTIME</p><h2>Process metrics</h2></div></div><div id="system-metrics" class="data-list">Loading…</div></article>
           <article class="panel"><div class="panel-heading"><div><p class="eyebrow">RECOVERY</p><h2>Database backups</h2></div></div><div id="backup-list" class="data-list">Loading…</div></article>
         </div>
+        <article class="panel"><div class="panel-heading"><div><p class="eyebrow">SCHEDULER</p><h2>Job monitor</h2></div><button class="button button-quiet" id="refresh-scheduler" type="button">Refresh</button></div><div id="scheduler-health" class="data-list">Loading…</div></article>
       </section>
 
       <section class="admin-section" id="section-audit">
         <div class="section-heading"><div><p class="eyebrow">ACCOUNTABILITY</p><h1>Audit log</h1><p class="section-copy">Recent administrative and platform events. Sensitive fields are redacted.</p></div></div>
-        <div class="panel"><div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor / user</th><th>Event</th><th>Details</th></tr></thead>
+        <div class="panel"><form class="search-row" id="audit-search-form"><input id="audit-user-filter" type="number" min="1" placeholder="Filter by Telegram ID"><input id="audit-event-filter" maxlength="100" placeholder="Exact event type"><button class="button button-outline" type="submit">Filter</button></form>
+          <div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor / user</th><th>Event</th><th>Details</th></tr></thead>
           <tbody id="audit-table"><tr><td colspan="4" class="empty-state">Loading audit log…</td></tr></tbody></table></div></div>
       </section>
 

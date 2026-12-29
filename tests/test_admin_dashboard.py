@@ -12,7 +12,8 @@ from web_app import app
 
 BOT_TOKEN = "123456789:abcdefghijklmnopqrstuvwxyz_1234567890"
 AUTH_CONFIG = {
-    "admin_ids": {12345},
+    "admin_ids": {12345, 67890},
+    "operator_ids": {12345},
     "bot_token": BOT_TOKEN,
     "bot_username": "DuysTradingBot",
 }
@@ -53,7 +54,7 @@ def test_telegram_login_verifies_hash_age_and_admin_allowlist(monkeypatch):
     tampered = dict(payload, first_name="Not the signed name")
     assert web_app._verify_telegram_login(tampered, AUTH_CONFIG) is None
     assert web_app._verify_telegram_login(
-        signed_telegram_payload(user_id=67890, auth_date=1_800_000_000),
+        signed_telegram_payload(user_id=99999, auth_date=1_800_000_000),
         AUTH_CONFIG,
     ) is None
     assert web_app._verify_telegram_login(
@@ -130,6 +131,83 @@ def test_admin_changes_require_csrf_token(admin_client):
     assert response.json["error"] == "Invalid or missing CSRF token."
 
 
+def test_read_only_admin_cannot_mutate_support_or_trading(monkeypatch):
+    monkeypatch.setattr(web_app, "_admin_auth_config", lambda: (AUTH_CONFIG, None))
+    monkeypatch.setitem(app.config, "SECRET_KEY", "s" * 48)
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["admin_id"] = 67890
+        session["csrf_token"] = "csrf-test-token"
+
+    trading = client.post(
+        "/admin/api/users/42/trading",
+        json={"action": "pause"},
+        headers={"X-CSRF-Token": "csrf-test-token"},
+    )
+    support = client.post(
+        "/admin/api/support/1/status",
+        json={"status": "closed"},
+        headers={"X-CSRF-Token": "csrf-test-token"},
+    )
+
+    assert trading.status_code == 403
+    assert support.status_code == 403
+    assert trading.json["error"] == "This action requires operator access."
+
+
+def test_support_inbox_and_alert_apis_are_protected_and_shaped(admin_client, monkeypatch):
+    import database
+
+    monkeypatch.setattr(database, "list_admin_support_messages", lambda **kwargs: {
+        "total": 1,
+        "tickets": [{"id": 7, "status": "open", "pending_admin_notifications": 1}],
+    })
+    monkeypatch.setattr(database, "list_admin_alerts", lambda **kwargs: [
+        {"id": 2, "severity": "high", "status": "open"},
+    ])
+
+    inbox = admin_client.get("/admin/api/support?status=open")
+    alerts = admin_client.get("/admin/api/alerts")
+
+    assert inbox.status_code == 200
+    assert inbox.json["tickets"][0]["id"] == 7
+    assert alerts.status_code == 200
+    assert alerts.json["alerts"][0]["severity"] == "high"
+
+
+def test_support_reply_is_queued_with_ticket_and_target_user(admin_client, monkeypatch):
+    import admin_jobs
+    import database
+
+    queued = {}
+    monkeypatch.setattr(database, "get_admin_support_message", lambda _ticket_id: {
+        "ticket": {"id": 7, "user_id": 88},
+    })
+    monkeypatch.setattr(database, "write_admin_audit", lambda *args: None)
+    monkeypatch.setattr(admin_jobs, "admin_job_runtime_ready", lambda: True)
+    monkeypatch.setattr(
+        admin_jobs,
+        "submit_admin_job",
+        lambda action, payload, actor: queued.update(
+            action=action, payload=payload, actor=actor
+        ) or "job-123",
+    )
+
+    response = admin_client.post(
+        "/admin/api/support/7/reply",
+        json={"message": "I can help."},
+        headers={"X-CSRF-Token": "csrf-test-token"},
+    )
+
+    assert response.status_code == 202
+    assert response.json["job_id"] == "job-123"
+    assert queued == {
+        "action": "support_reply",
+        "payload": {"ticket_id": 7, "user_id": 88, "message": "I can help."},
+        "actor": 12345,
+    }
+
+
 def test_admin_profile_api_returns_only_safe_profile_shape(admin_client, monkeypatch):
     import database
 
@@ -154,7 +232,7 @@ def test_admin_profile_api_returns_only_safe_profile_shape(admin_client, monkeyp
 def test_admin_audit_api_redacts_exchange_and_session_secrets(admin_client, monkeypatch):
     import database
 
-    monkeypatch.setattr(database, "get_audit_log", lambda limit: [{
+    monkeypatch.setattr(database, "list_admin_audit_events", lambda **kwargs: [{
         "user_id": 12345,
         "event_type": "test",
         "created_at": "2026-01-01T00:00:00",

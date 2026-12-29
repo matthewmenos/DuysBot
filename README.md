@@ -79,6 +79,7 @@ nano .env
 BOT_TOKEN=your_telegram_bot_token
 BOT_USERNAME=your_bot_username
 ADMIN_IDS=your_telegram_user_id
+ADMIN_READ_ONLY_IDS=optional_view_only_telegram_ids
 FLASK_SECRET_KEY=your_random_session_secret
 ENCRYPTION_KEY=your_generated_fernet_key
 DATABASE_URL=postgresql://user:pass@host:5432/duysbot
@@ -90,7 +91,8 @@ BOT_WEBHOOK_URL=https://yourdomain.com
 
 The protected admin dashboard is available at `https://yourdomain.com/admin`.
 It uses the Telegram Login Widget and only admits Telegram IDs listed in
-`ADMIN_IDS`. Set `BOT_USERNAME` (without `@`) and a persistent, randomly
+`ADMIN_IDS` or `ADMIN_READ_ONLY_IDS`. IDs in `ADMIN_READ_ONLY_IDS` have view-only
+access; IDs in `ADMIN_IDS` can perform operations. Set `BOT_USERNAME` (without `@`) and a persistent, randomly
 generated `FLASK_SECRET_KEY` (at least 32 characters). In @BotFather, use
 `/setdomain` for the bot and register the exact HTTPS domain serving the site.
 The dashboard fails closed when any of these settings is missing.
@@ -99,6 +101,20 @@ The dashboard can pause new live trades independently of open positions.
 Platform-wide position closure is a separate, explicit high-impact action and
 requires typing `CLOSE ALL`. All admin actions are recorded in the audit log;
 exchange credentials are not displayed in the dashboard.
+
+The dashboard also includes a support inbox with ticket history and queued
+replies, per-user trading and access controls, confirmed-payment revenue
+summaries, open-position exposure, explicit read-only exchange connection tests,
+operational alerts, scheduler metrics, and filtered audit history. Operator
+actions are restricted to `ADMIN_IDS`; `ADMIN_READ_ONLY_IDS` can inspect the
+dashboard but cannot change platform state.
+
+Users can submit `/support` messages without an active subscription. Requests
+are saved as tickets before notification attempts, sent to configured operator
+and read-only admin Telegram accounts, and retried with backoff if a Telegram
+delivery fails. Persistent failures appear in the dashboard alert list. Admins
+can also reply through the inbox; replies are queued through the running bot
+and recorded in the support thread after Telegram confirms delivery.
 
 ### 4. Configure crypto wallets
 

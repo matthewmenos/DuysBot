@@ -11,13 +11,22 @@ def test_admin_queries_are_paginated_sanitized_and_operational(monkeypatch):
         CREATE TABLE users (
             user_id INTEGER PRIMARY KEY, username TEXT, granted INTEGER,
             sub_expiry TEXT, trial_used INTEGER, trial_started_at TEXT,
-            exchange TEXT, created_at TEXT, api_key TEXT
+            exchange TEXT, created_at TEXT, api_key TEXT,
+            api_secret TEXT DEFAULT '', api_pass TEXT DEFAULT ''
         );
         CREATE TABLE user_settings (
             user_id INTEGER PRIMARY KEY, symbol TEXT, trade_mode TEXT,
             trade_amount REAL, trading_on INTEGER, confirm_trades INTEGER,
             trading_kill_switch INTEGER, max_total_exposure_usdt REAL,
-            max_symbol_exposure_usdt REAL
+            max_symbol_exposure_usdt REAL, take_profit REAL DEFAULT 2,
+            stop_loss REAL DEFAULT 1, tp_mode TEXT DEFAULT 'pct',
+            sl_mode TEXT DEFAULT 'pct', trailing_stop INTEGER DEFAULT 0,
+            trailing_stop_pct REAL DEFAULT 0.5,
+            signal_suggestions INTEGER DEFAULT 1, multi_symbols TEXT
+        );
+        CREATE TABLE admin_user_controls (
+            user_id INTEGER PRIMARY KEY, trading_paused INTEGER,
+            updated_by INTEGER, updated_at TEXT
         );
         CREATE TABLE trades (
             id INTEGER PRIMARY KEY, user_id INTEGER, symbol TEXT, side TEXT,
@@ -37,10 +46,35 @@ def test_admin_queries_are_paginated_sanitized_and_operational(monkeypatch):
             user_id INTEGER, event_type TEXT, details TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE support_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER,
+            username TEXT DEFAULT '', message TEXT, status TEXT DEFAULT 'open',
+            replied_by INTEGER, replied_at TEXT, closed_at TEXT,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            sent_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE support_message_deliveries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, support_message_id INTEGER,
+            admin_id INTEGER, status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0,
+            last_error TEXT, next_attempt_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            notified_at TEXT, UNIQUE(support_message_id, admin_id)
+        );
+        CREATE TABLE support_replies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, support_message_id INTEGER,
+            admin_id INTEGER, message TEXT, sent_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE admin_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, dedup_key TEXT UNIQUE,
+            severity TEXT, title TEXT, description TEXT, source TEXT,
+            status TEXT, created_at TEXT, updated_at TEXT, resolved_at TEXT,
+            resolved_by INTEGER
+        );
     """)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     conn.execute(
-        "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO users "
+        "(user_id, username, granted, sub_expiry, trial_used, trial_started_at, "
+        "exchange, created_at, api_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             42, "safe_user", 0, (now + timedelta(days=30)).isoformat(),
             1, None, "binance", (now - timedelta(days=1)).isoformat(),
@@ -48,7 +82,10 @@ def test_admin_queries_are_paginated_sanitized_and_operational(monkeypatch):
         ),
     )
     conn.execute(
-        "INSERT INTO user_settings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO user_settings "
+        "(user_id, symbol, trade_mode, trade_amount, trading_on, confirm_trades, "
+        "trading_kill_switch, max_total_exposure_usdt, max_symbol_exposure_usdt) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (42, "BTC/USDT", "auto", 25, 1, 0, 0, 100, 50),
     )
     conn.execute(
@@ -102,6 +139,45 @@ def test_admin_queries_are_paginated_sanitized_and_operational(monkeypatch):
     assert len(open_trades) == 1
     assert len(recent_trades) == 2
     assert recipients == [42]
+
+    assert database.set_admin_user_trading(42, False) is True
+    conn.execute("UPDATE user_settings SET trading_on=1 WHERE user_id=42")
+    settings = conn.execute(
+        "SELECT trading_on, trading_kill_switch FROM user_settings WHERE user_id=42"
+    ).fetchone()
+    assert tuple(settings) == (1, 0)
+    assert conn.execute(
+        "SELECT trading_paused FROM admin_user_controls WHERE user_id=42"
+    ).fetchone()[0] == 1
+    assert database.get_all_trading_users() == []
+    assert database.set_admin_user_trading(42, True) is True
+    assert conn.execute(
+        "SELECT trading_on, trading_kill_switch FROM user_settings WHERE user_id=42"
+    ).fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT trading_paused FROM admin_user_controls WHERE user_id=42"
+    ).fetchone()[0] == 0
+
+    expiry = database.extend_admin_user_subscription(42, 1)
+    assert datetime.fromisoformat(expiry) > now
+
+    ticket_id = database.save_support_message(42, "Need help", "@safe_user")
+    database.create_support_deliveries(ticket_id, [99, 99, 100])
+    pending = database.get_pending_support_notifications()
+    assert {row["admin_id"] for row in pending} == {99, 100}
+    assert database.mark_support_delivery(ticket_id, 99) is True
+    assert database.record_support_reply(ticket_id, 99, "We are looking into it.")
+    ticket = database.get_admin_support_message(ticket_id)
+    assert ticket["ticket"]["status"] == "replied"
+    assert len(ticket["replies"]) == 1
+    assert database.set_admin_support_status(ticket_id, "closed") is True
+    assert database.list_admin_support_messages("closed")["total"] == 1
+
+    alert_id = database.create_admin_alert(
+        "support-test", "high", "Notification failure", "Retry pending", "support"
+    )
+    assert alert_id > 0
+    assert database.list_admin_alerts("open")[0]["id"] == alert_id
 
     database.set_global_trading_paused(True)
     assert database.get_global_trading_paused() is True

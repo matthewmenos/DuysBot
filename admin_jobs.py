@@ -120,6 +120,12 @@ async def _execute_job(application, job: dict) -> dict:
         return await _broadcast(application, job)
     if job["action"] == "close_all":
         return await _close_all_positions(application, job)
+    if job["action"] == "close_user":
+        return await _close_user_positions(application, job)
+    if job["action"] == "support_reply":
+        return await _send_support_reply(application, job)
+    if job["action"] == "exchange_test":
+        return await _test_user_exchange(application, job)
     raise ValueError(f"Unknown admin job action: {job['action']}")
 
 
@@ -192,4 +198,112 @@ async def _close_all_positions(application, job: dict) -> dict:
         "global_trading_paused": True,
     }
     write_admin_audit(job["requested_by"], "admin_global_close_completed", result)
+    return result
+
+
+async def _close_user_positions(application, job: dict) -> dict:
+    from database import write_admin_audit
+    from handlers import _execute_user_panic
+
+    user_id = int(job["payload"]["user_id"])
+    bot_context = SimpleNamespace(bot=application.bot)
+    closed, errors = await _execute_user_panic(bot_context, user_id)
+    notified = True
+    try:
+        await application.bot.send_message(
+            chat_id=user_id,
+            text=(
+                "DUYS Trading Bot admin action: auto-trading was paused and an "
+                f"attempt was made to close your open positions. Closed: {closed}."
+            ),
+        )
+    except Exception as exc:
+        notified = False
+        logger.warning("Could not notify user %s about admin close: %s", user_id, exc)
+
+    result = {
+        "user_id": user_id,
+        "closed": closed,
+        "close_errors": len(errors),
+        "user_notified": notified,
+    }
+    write_admin_audit(job["requested_by"], "admin_user_close_completed", result)
+    return result
+
+
+async def _send_support_reply(application, job: dict) -> dict:
+    from database import record_support_reply, write_admin_audit
+
+    payload = job["payload"]
+    await application.bot.send_message(
+        chat_id=int(payload["user_id"]),
+        text=f"Reply from DUYS Support\n\n{payload['message']}",
+    )
+    if not record_support_reply(
+        int(payload["ticket_id"]),
+        int(job["requested_by"]),
+        str(payload["message"]),
+    ):
+        raise RuntimeError("The support ticket disappeared before the reply was recorded.")
+    result = {"ticket_id": int(payload["ticket_id"]), "delivered": True}
+    write_admin_audit(
+        job["requested_by"],
+        "admin_support_reply_sent",
+        {"ticket_id": result["ticket_id"], "message_length": len(payload["message"])},
+    )
+    return result
+
+
+async def _test_user_exchange(application, job: dict) -> dict:
+    from database import (
+        create_admin_alert,
+        get_user,
+        record_admin_exchange_health,
+        resolve_admin_alert_by_key,
+        write_admin_audit,
+    )
+    from exchange import check_exchange_connection, get_exchange
+
+    user_id = int(job["payload"]["user_id"])
+    user = get_user(user_id)
+    if not user or not user.get("api_key") or not user.get("api_secret"):
+        raise RuntimeError("User exchange credentials are unavailable.")
+    exchange_id = str(user.get("exchange") or "")
+    exchange = get_exchange(
+        exchange_id,
+        user["api_key"],
+        user["api_secret"],
+        user.get("api_pass") or "",
+    )
+    diagnostic = await asyncio.to_thread(check_exchange_connection, exchange)
+    detail = "Read-only balance access succeeded." if diagnostic["valid"] else diagnostic["error"]
+    record_admin_exchange_health(
+        user_id,
+        exchange_id,
+        bool(diagnostic["valid"]),
+        detail,
+        int(job["requested_by"]),
+    )
+    alert_key = f"exchange-health-{user_id}"
+    if diagnostic["valid"]:
+        resolve_admin_alert_by_key(alert_key)
+    else:
+        create_admin_alert(
+            alert_key,
+            "high",
+            "Exchange connection test failed",
+            f"Read-only test failed for user {user_id} on {exchange_id}: {detail}",
+            "exchange",
+        )
+    result = {
+        "user_id": user_id,
+        "exchange": exchange_id,
+        "healthy": bool(diagnostic["valid"]),
+        "detail": detail,
+    }
+    write_admin_audit(
+        job["requested_by"],
+        "admin_exchange_test_completed",
+        result,
+    )
     return result

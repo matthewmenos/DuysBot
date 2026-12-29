@@ -21,6 +21,7 @@ from handlers import (
     privacy_export_cmd, revoke_credentials_cmd,
     delete_account_cmd,
     payments_cmd,
+    retry_pending_support_notifications,
     arbitrage_cmd,
     # New feature handlers
     paper_cmd, paper_reset_cmd, paper_stats_cmd,
@@ -69,6 +70,18 @@ async def _error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> 
 
     # Everything else — log full traceback and alert admins.
     logger.error("Unhandled error in handler", exc_info=context.error)
+    try:
+        from database import create_admin_alert
+        error_name = type(error).__name__ if error else "UnknownError"
+        create_admin_alert(
+            f"runtime-unhandled-{error_name}",
+            "high",
+            f"Unhandled bot error: {error_name}",
+            "An unhandled bot error occurred. Review the server logs for details.",
+            "runtime",
+        )
+    except Exception:
+        logger.exception("Could not persist the unhandled-error alert")
     try:
         from config import ADMIN_IDS as _admins
         from logger_setup import report_error_to_admin
@@ -231,8 +244,14 @@ def main():
     # Start scheduler for auto-trading
     if leader:
         app.job_queue.run_repeating(start_scheduler, interval=60, first=10)
+        app.job_queue.run_repeating(
+            retry_pending_support_notifications,
+            interval=60,
+            first=30,
+            name="support-notification-retries",
+        )
     else:
-        logger.warning("Scheduler disabled because this process is not the leader.")
+        logger.warning("Scheduler and support retry jobs disabled because this process is not the leader.")
 
     # Start TradingView webhook server in background (port WEBHOOK_PORT + 1)
     from webhook_server import run_tv_webhook_server, TVWebhookHandler

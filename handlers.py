@@ -14,11 +14,15 @@ from telegram.constants import ParseMode
 from config import (
     ADMIN_IDS, POPULAR_SYMBOLS, QUOTE_CURRENCY, SUPPORT_CHANNEL_ID,
     FREE_TRIAL_DAYS, MEXC_KEY_EXPIRY_DAYS, CRYPTO_NETWORKS,
+    ADMIN_READ_ONLY_IDS,
 )
 from database import (
     get_user, upsert_user, grant_user, get_settings, update_setting,
     get_trade_history, get_open_trades, get_pnl_summary,
     save_exchange_creds, save_support_message, get_all_trading_users,
+    create_support_deliveries, mark_support_delivery,
+    get_pending_support_notifications, record_latest_support_reply,
+    record_support_reply, create_admin_alert, resolve_admin_alert_by_key,
     get_stored_exchanges, get_exchange_creds, switch_exchange,
     close_trade, init_db,
     has_active_access, get_subscription_status, activate_subscription,
@@ -789,7 +793,6 @@ async def exchanges(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ── /support ──────────────────────────────────────────────────────────────────
 
-@require_granted
 async def support(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid      = update.effective_user.id
     tg_user  = update.effective_user
@@ -808,54 +811,110 @@ async def support(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _send_support_message(context, uid, username, msg)
 
 
-async def _send_support_message(context, uid: int, username: str, msg: str):
-    """Forward support message to the private support channel and notify user."""
-    save_support_message(uid, msg)
-
-    forward_text = (
-        f"📩 <b>Support Request</b>\n\n"
-        f"👤 User: {username} (<code>{uid}</code>)\n\n"
-        f"💬 Message:\n{msg}"
+def _support_notification(ticket_id: int, user_id: int, username: str, message: str) -> str:
+    header = (
+        f"New support ticket #{ticket_id}\n"
+        f"User: {username} ({user_id})\n\n"
     )
+    footer = (
+        f"\n\nReply with /reply {user_id} <message> or open the admin dashboard."
+    )
+    available_units = 3999 - len(header.encode("utf-16-le")) // 2 - len(
+        footer.encode("utf-16-le")
+    ) // 2
+    content = []
+    used_units = 0
+    for character in message:
+        units = 2 if ord(character) > 0xFFFF else 1
+        if used_units + units > available_units:
+            content.append("…")
+            break
+        content.append(character)
+        used_units += units
+    return header + "".join(content) + footer
 
-    sent = False
 
-    # 1. Forward to private support channel if configured
+async def _send_support_message(context, uid: int, username: str, msg: str):
+    """Persist a support ticket, notify every admin, and queue failed deliveries."""
+    ticket_id = save_support_message(uid, msg, username)
+    admin_ids = sorted(set(ADMIN_IDS) | set(ADMIN_READ_ONLY_IDS))
+    create_support_deliveries(ticket_id, admin_ids)
+    notification = _support_notification(ticket_id, uid, username, msg)
+
     if SUPPORT_CHANNEL_ID:
         try:
             await context.bot.send_message(
                 chat_id=int(SUPPORT_CHANNEL_ID),
-                text=forward_text,
-                parse_mode=ParseMode.HTML
+                text=notification,
             )
-            sent = True
         except Exception as e:
             logger.error(f"Failed to send to support channel {SUPPORT_CHANNEL_ID}: {e}")
 
-    # 2. Also DM each admin
-    for admin_id in ADMIN_IDS:
+    for admin_id in admin_ids:
+        alert_key = f"support-delivery-{ticket_id}-{admin_id}"
         try:
             await context.bot.send_message(
                 chat_id=admin_id,
-                text=forward_text,
-                parse_mode=ParseMode.HTML
+                text=notification,
             )
-            sent = True
-        except Exception:
-            pass
+            mark_support_delivery(ticket_id, admin_id)
+            resolve_admin_alert_by_key(alert_key)
+        except Exception as exc:
+            mark_support_delivery(ticket_id, admin_id, str(exc))
+            create_admin_alert(
+                alert_key,
+                "high",
+                "Support notification delivery failed",
+                f"Ticket #{ticket_id} could not be delivered to admin {admin_id}. "
+                "It remains saved in the web support inbox and will be retried.",
+                "support",
+            )
+            logger.warning(
+                "Could not deliver support ticket %s to admin %s: %s",
+                ticket_id, admin_id, exc,
+            )
 
-    if sent:
-        await context.bot.send_message(
-            chat_id=uid,
-            text="✅ Your message has been forwarded to the support team. We'll get back to you soon!",
-            parse_mode=ParseMode.HTML
+    await context.bot.send_message(
+        chat_id=uid,
+        text=(
+            f"Your support request #{ticket_id} has been saved. "
+            "The team will follow up as soon as possible."
+        ),
+    )
+
+
+async def retry_pending_support_notifications(context: ContextTypes.DEFAULT_TYPE):
+    """Retry support notifications that could not be delivered to an admin."""
+    pending = get_pending_support_notifications(limit=50)
+    for item in pending:
+        ticket_id = int(item["support_message_id"])
+        admin_id = int(item["admin_id"])
+        alert_key = f"support-delivery-{ticket_id}-{admin_id}"
+        notification = _support_notification(
+            ticket_id,
+            int(item["user_id"]),
+            item["username"] or "Telegram user",
+            item["message"],
         )
-    else:
-        await context.bot.send_message(
-            chat_id=uid,
-            text="⚠️ Could not deliver your message right now. Please try again later.",
-            parse_mode=ParseMode.HTML
-        )
+        try:
+            await context.bot.send_message(chat_id=admin_id, text=notification)
+        except Exception as exc:
+            mark_support_delivery(ticket_id, admin_id, str(exc))
+            create_admin_alert(
+                alert_key,
+                "high",
+                "Support notification delivery failed",
+                f"Ticket #{ticket_id} could not be delivered to admin {admin_id}. "
+                "It remains available in the web support inbox.",
+                "support",
+            )
+            logger.warning(
+                "Support notification retry failed for ticket %s, admin %s: %s",
+                ticket_id, admin_id, exc,
+            )
+        else:
+            mark_support_delivery(ticket_id, admin_id)
+            resolve_admin_alert_by_key(alert_key)
 
 
 # ── /grant (admin only) ───────────────────────────────────────────────────────
@@ -1159,11 +1218,11 @@ async def reply_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await context.bot.send_message(
                 chat_id=target_id,
                 text=(
-                    f"📩 <b>Reply from Support</b>\n\n"
+                    "Reply from DUYS Support\n\n"
                     f"{message}"
-                ),
-                parse_mode=ParseMode.HTML
+                )
             )
+            record_latest_support_reply(target_id, uid, message)
             await update.effective_message.reply_text(
                 f"✅ Reply sent to <code>{target_id}</code>.",
                 parse_mode=ParseMode.HTML
@@ -1185,6 +1244,7 @@ async def reply_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
         match = re.search(r"\((\d{5,})\)", reply_to.text)
         if match:
             target_id = int(match.group(1))
+            ticket_match = re.search(r"Support ticket #(\d+)", reply_to.text)
             message   = " ".join(context.args) if context.args else update.message.text.replace("/reply", "").strip()
             if not message:
                 await update.effective_message.reply_text(
@@ -1195,9 +1255,12 @@ async def reply_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 await context.bot.send_message(
                     chat_id=target_id,
-                    text=f"📩 <b>Reply from Support</b>\n\n{message}",
-                    parse_mode=ParseMode.HTML
+                    text=f"Reply from DUYS Support\n\n{message}",
                 )
+                if ticket_match:
+                    record_support_reply(int(ticket_match.group(1)), uid, message)
+                else:
+                    record_latest_support_reply(target_id, uid, message)
                 await update.effective_message.reply_text(
                     f"✅ Reply sent to <code>{target_id}</code>.",
                     parse_mode=ParseMode.HTML
@@ -3262,9 +3325,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             await context.bot.send_message(
                 chat_id=target_id,
-                text=f"📩 <b>Reply from Support</b>\n\n{text}",
-                parse_mode="HTML"
+                text=f"Reply from DUYS Support\n\n{text}",
             )
+            record_latest_support_reply(int(target_id), uid, text)
             await update.effective_message.reply_text(
                 f"✅ Reply sent to <code>{target_id}</code>.",
                 parse_mode="HTML"
