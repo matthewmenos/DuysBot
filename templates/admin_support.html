@@ -1,0 +1,17 @@
+{% extends "admin_base.html" %}
+{% block admin_content %}
+<section class="admin-page-content" id="admin-support">
+  <div class="section-heading"><div><p class="eyebrow">CUSTOMER CARE</p><h1>Support inbox</h1>
+    <p class="section-copy">Tickets are stored even when Telegram delivery fails. Failed admin DMs are retried and surfaced as alerts.</p></div></div>
+  <div class="panel">
+    <div class="support-toolbar"><label for="support-status">Ticket status</label>
+      <select id="support-status"><option value="open">Open</option><option value="replied">Replied</option><option value="closed">Closed</option><option value="all">All tickets</option></select>
+      <input id="support-search" type="search" maxlength="100" placeholder="Search ID, username, or message">
+      <button class="button button-outline" id="support-search-button" type="button">Search</button></div>
+    <div class="support-layout">
+      <div class="table-wrap"><table><thead><tr><th>Ticket</th><th>User</th><th>Status</th><th>Replies</th><th>Delivery</th><th></th></tr></thead><tbody id="support-table"></tbody></table></div>
+      <article class="support-thread" id="support-thread"><p class="empty-state">Select a support ticket to view its conversation.</p></article>
+    </div>
+  </div>
+</section>
+{% endblock %}

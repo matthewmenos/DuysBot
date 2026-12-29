@@ -1,0 +1,10 @@
+{% extends "admin_base.html" %}
+{% block admin_content %}
+<section class="admin-page-content" id="admin-exchanges">
+  <div class="section-heading"><div><p class="eyebrow">CREDENTIAL CONNECTIVITY</p><h1>Exchange health</h1>
+    <p class="section-copy">Read-only balance connectivity tests. Credentials are never shown or returned.</p></div>
+    <button class="button button-outline" data-refresh type="button">Refresh</button></div>
+  <article class="panel"><div class="table-wrap"><table><thead><tr><th>User</th><th>Exchange</th><th>Last result</th><th>Tested</th><th></th></tr></thead>
+    <tbody id="exchange-health-table"></tbody></table></div></article>
+</section>
+{% endblock %}

@@ -1,0 +1,15 @@
+{% extends "admin_base.html" %}
+{% block admin_content %}
+<section class="admin-page-content" id="admin-broadcast">
+  <div class="section-heading"><div><p class="eyebrow">MESSAGING</p><h1>Broadcast</h1>
+    <p class="section-copy">Send a plain-text announcement to active subscribers with connected exchanges.</p></div></div>
+  <article class="panel broadcast-panel">
+    <label for="broadcast-message">Announcement text</label>
+    <textarea id="broadcast-message" maxlength="4096" rows="7" placeholder="Write the announcement…"></textarea>
+    <div class="form-foot"><span id="broadcast-count">0 / 4096</span>
+      <label class="check-row"><input id="broadcast-confirm" type="checkbox"> I reviewed this message and confirm it should be sent.</label></div>
+    <button class="button button-primary" id="broadcast-button" type="button" disabled>Queue broadcast</button>
+    <p class="form-status" id="broadcast-status" role="status"></p>
+  </article>
+</section>
+{% endblock %}

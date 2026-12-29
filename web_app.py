@@ -75,6 +75,21 @@ PUBLIC_PAGES = {
     "terms-of-operation": ("terms-of-operation.html", "Terms of operation"),
 }
 
+ADMIN_PAGES = {
+    "overview": ("admin_dashboard.html", "Overview"),
+    "users": ("admin_users.html", "Users"),
+    "payments": ("admin_payments.html", "Payments"),
+    "revenue": ("admin_revenue.html", "Revenue"),
+    "trading": ("admin_trading.html", "Trading"),
+    "risk": ("admin_risk.html", "Risk overview"),
+    "exchanges": ("admin_exchanges.html", "Exchange health"),
+    "support": ("admin_support.html", "Support inbox"),
+    "alerts": ("admin_alerts.html", "Alerts"),
+    "system": ("admin_system.html", "System health"),
+    "audit": ("admin_audit.html", "Audit log"),
+    "broadcast": ("admin_broadcast.html", "Broadcast"),
+}
+
 # ── Simple in-process rate limiter ───────────────────────────────────────────
 # Tracks (ip, endpoint) → list of timestamps within the window.
 _rate_store: dict = {}
@@ -337,11 +352,24 @@ def admin_logout():
 @app.route("/admin")
 @_admin_required
 def admin_dashboard():
+    return redirect(url_for("admin_page", page="overview"))
+
+
+@app.route("/admin/<page>")
+@_admin_required
+def admin_page(page: str):
+    page_data = ADMIN_PAGES.get(page)
+    if page_data is None:
+        abort(404)
+    template, title = page_data
     return render_template(
-        "admin_dashboard.html",
+        template,
         admin_id=session["admin_id"],
         admin_role=session.get("admin_role", "operator"),
         csrf_token=session["csrf_token"],
+        active_page=page,
+        page_title=title,
+        admin_pages={slug: data[1] for slug, data in ADMIN_PAGES.items()},
     )
 
 

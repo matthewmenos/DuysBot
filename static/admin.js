@@ -698,22 +698,8 @@
     await poll();
   }
 
-  document.querySelectorAll(".nav-item").forEach((button) => {
-    button.addEventListener("click", () => {
-      const name = button.dataset.section;
-      document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("is-active", item === button));
-      document.querySelectorAll(".admin-section").forEach((section) => section.classList.toggle("is-visible", section.id === `section-${name}`));
-      runLoad(sectionLoaders[name] || (() => Promise.resolve()));
-    });
-  });
-
-  document.querySelectorAll("[data-go]").forEach((button) => {
-    button.addEventListener("click", () => {
-      document.querySelector(`[data-section="${button.dataset.go}"]`)?.click();
-    });
-  });
-
-  const sectionLoaders = {
+  const page = document.body.dataset.adminPage;
+  const pageLoaders = {
     overview: loadOverview,
     users: loadUsers,
     payments: loadPayments,
@@ -728,34 +714,32 @@
   };
 
   document.querySelectorAll("[data-refresh]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const current = document.querySelector(".nav-item.is-active")?.dataset.section || "overview";
-      runLoad(sectionLoaders[current] || loadOverview);
-    });
+    button.addEventListener("click", () => runLoad(pageLoaders[page] || (() => Promise.resolve())));
   });
 
-  document.getElementById("user-search-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    userPage = 1;
-    userQuery = document.getElementById("user-search").value.trim();
-    runLoad(loadUsers);
-  });
-  document.getElementById("users-prev").addEventListener("click", () => {
-    userPage = Math.max(1, userPage - 1);
-    runLoad(loadUsers);
-  });
-  document.getElementById("users-next").addEventListener("click", () => {
-    userPage += 1;
-    runLoad(loadUsers);
-  });
-  document.getElementById("users-table").addEventListener("click", (event) => {
-    const button = event.target.closest("[data-action='user']");
-    if (button) runLoad(() => loadUserDetail(button.dataset.value));
-  });
-  document.getElementById("close-user-detail").addEventListener("click", () => {
-    document.getElementById("user-detail-panel").hidden = true;
-  });
-  document.getElementById("user-detail-content").addEventListener("click", async (event) => {
+  if (page === "users") {
+    document.getElementById("user-search-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      userPage = 1;
+      userQuery = document.getElementById("user-search").value.trim();
+      runLoad(loadUsers);
+    });
+    document.getElementById("users-prev").addEventListener("click", () => {
+      userPage = Math.max(1, userPage - 1);
+      runLoad(loadUsers);
+    });
+    document.getElementById("users-next").addEventListener("click", () => {
+      userPage += 1;
+      runLoad(loadUsers);
+    });
+    document.getElementById("users-table").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-action='user']");
+      if (button) runLoad(() => loadUserDetail(button.dataset.value));
+    });
+    document.getElementById("close-user-detail").addEventListener("click", () => {
+      document.getElementById("user-detail-panel").hidden = true;
+    });
+    document.getElementById("user-detail-content").addEventListener("click", async (event) => {
     const button = event.target.closest(
       "[data-action='grant-access'], [data-action='revoke-access'], " +
       "[data-action='pause-user-trading'], [data-action='resume-user-trading'], " +
@@ -773,7 +757,7 @@
           method: "POST",
           body: JSON.stringify({action: grant ? "grant" : "revoke"}),
         });
-        await Promise.all([loadUserDetail(userId), loadUsers(), loadOverview(), loadAudit()]);
+        await Promise.all([loadUserDetail(userId), loadUsers()]);
       });
       return;
     }
@@ -786,7 +770,7 @@
           method: "POST",
           body: JSON.stringify({action}),
         });
-        await Promise.all([loadUserDetail(userId), loadUsers(), loadAudit()]);
+        await Promise.all([loadUserDetail(userId), loadUsers()]);
         return;
       }
 
@@ -801,7 +785,7 @@
           method: "POST",
           body: JSON.stringify({months}),
         });
-        await Promise.all([loadUserDetail(userId), loadUsers(), loadAudit()]);
+        await Promise.all([loadUserDetail(userId), loadUsers()]);
         return;
       }
 
@@ -814,7 +798,7 @@
         status.className = "form-status";
         document.getElementById("user-detail-content").append(status);
         await pollJob(result.job_id, status);
-        await Promise.all([loadUserDetail(userId), loadExchanges(), loadAlerts(), loadAudit()]);
+        await loadUserDetail(userId);
         return;
       }
 
@@ -830,54 +814,57 @@
         status.className = "form-status";
         document.getElementById("user-detail-content").append(status);
         await pollJob(result.job_id, status);
-        await Promise.all([loadUserDetail(userId), loadUsers(), loadTrading(), loadAudit()]);
+        await Promise.all([loadUserDetail(userId), loadUsers()]);
       }
     });
-  });
-
-  document.getElementById("exchange-health-table").addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-action='test-user-exchange']");
-    if (!button) return;
-    await runLoad(async () => {
-      const result = await api(`/admin/api/users/${encodeURIComponent(button.dataset.value)}/exchange-test`, {
-        method: "POST",
-        body: "{}",
-      });
-      const status = document.createElement("p");
-      status.className = "form-status";
-      document.getElementById("exchange-health-table").closest(".panel").append(status);
-      await pollJob(result.job_id, status);
-      await Promise.all([loadExchanges(), loadAlerts(), loadAudit()]);
     });
-  });
+  }
 
-  document.getElementById("support-table").addEventListener("click", (event) => {
-    const button = event.target.closest("[data-action='support-ticket']");
-    if (button) runLoad(() => loadSupportTicket(button.dataset.value));
-  });
-  document.getElementById("alerts-table").addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-action='resolve-alert']");
-    if (!button || !window.confirm("Resolve this operational alert?")) return;
-    await runLoad(async () => {
-      await api(`/admin/api/alerts/${encodeURIComponent(button.dataset.value)}/resolve`, {
-        method: "POST",
-        body: "{}",
+  if (page === "exchanges") {
+    document.getElementById("exchange-health-table").addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-action='test-user-exchange']");
+      if (!button) return;
+      await runLoad(async () => {
+        const result = await api(`/admin/api/users/${encodeURIComponent(button.dataset.value)}/exchange-test`, {
+          method: "POST",
+          body: "{}",
+        });
+        const status = document.createElement("p");
+        status.className = "form-status";
+        document.getElementById("exchange-health-table").closest(".panel").append(status);
+        await pollJob(result.job_id, status);
+        await loadExchanges();
       });
-      await Promise.all([loadAlerts(), loadAudit()]);
     });
-  });
+  }
 
-  document.getElementById("payment-status").addEventListener("change", () => runLoad(loadPayments));
-  document.getElementById("revenue-days").addEventListener("change", () => runLoad(loadRevenue));
-  document.getElementById("alert-status").addEventListener("change", () => runLoad(loadAlerts));
-  document.getElementById("support-status").addEventListener("change", () => runLoad(loadSupport));
-  document.getElementById("support-search-button").addEventListener("click", () => runLoad(loadSupport));
-  document.getElementById("audit-search-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    runLoad(loadAudit);
-  });
-  document.getElementById("refresh-scheduler").addEventListener("click", () => runLoad(loadScheduler));
-  document.getElementById("payments-table").addEventListener("click", async (event) => {
+  if (page === "support") {
+    document.getElementById("support-table").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-action='support-ticket']");
+      if (button) runLoad(() => loadSupportTicket(button.dataset.value));
+    });
+    document.getElementById("support-status").addEventListener("change", () => runLoad(loadSupport));
+    document.getElementById("support-search-button").addEventListener("click", () => runLoad(loadSupport));
+  }
+
+  if (page === "alerts") {
+    document.getElementById("alert-status").addEventListener("change", () => runLoad(loadAlerts));
+    document.getElementById("alerts-table").addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-action='resolve-alert']");
+      if (!button || !window.confirm("Resolve this operational alert?")) return;
+      await runLoad(async () => {
+        await api(`/admin/api/alerts/${encodeURIComponent(button.dataset.value)}/resolve`, {
+          method: "POST",
+          body: "{}",
+        });
+        await loadAlerts();
+      });
+    });
+  }
+
+  if (page === "payments") {
+    document.getElementById("payment-status").addEventListener("change", () => runLoad(loadPayments));
+    document.getElementById("payments-table").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action='payment-confirm'], [data-action='payment-reject']");
     if (!button) return;
     const confirm = button.dataset.action === "payment-confirm";
@@ -887,11 +874,28 @@
         method: "POST",
         body: "{}",
       });
-      await Promise.all([loadPayments(), loadOverview(), loadAudit()]);
+      await loadPayments();
     });
-  });
+    });
+  }
 
-  document.getElementById("toggle-trading").addEventListener("click", async (event) => {
+  if (page === "revenue") {
+    document.getElementById("revenue-days").addEventListener("change", () => runLoad(loadRevenue));
+  }
+
+  if (page === "audit") {
+    document.getElementById("audit-search-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      runLoad(loadAudit);
+    });
+  }
+
+  if (page === "system") {
+    document.getElementById("refresh-scheduler").addEventListener("click", () => runLoad(loadScheduler));
+  }
+
+  if (page === "trading") {
+    document.getElementById("toggle-trading").addEventListener("click", async (event) => {
     const action = event.currentTarget.dataset.action;
     const prompt = action === "pause"
       ? "Pause all new live trade entries? Existing positions will remain open."
@@ -902,14 +906,14 @@
         method: "POST",
         body: JSON.stringify({action}),
       });
-      await Promise.all([loadOverview(), loadTrading(), loadAudit()]);
+      await loadTrading();
     });
-  });
+    });
 
-  const closeInput = document.getElementById("close-all-confirm");
-  const closeButton = document.getElementById("close-all-button");
-  closeInput.addEventListener("input", () => { closeButton.disabled = closeInput.value !== "CLOSE ALL"; });
-  closeButton.addEventListener("click", async () => {
+    const closeInput = document.getElementById("close-all-confirm");
+    const closeButton = document.getElementById("close-all-button");
+    closeInput.addEventListener("input", () => { closeButton.disabled = closeInput.value !== "CLOSE ALL"; });
+    closeButton.addEventListener("click", async () => {
     if (closeInput.value !== "CLOSE ALL" || !window.confirm("This attempts to close all open positions platform-wide. Continue?")) return;
     const status = document.getElementById("close-all-status");
     status.textContent = "Queueing emergency action…";
@@ -920,52 +924,52 @@
         body: JSON.stringify({confirmation: closeInput.value}),
       });
       await pollJob(result.job_id, status);
-      await Promise.all([loadOverview(), loadTrading(), loadAudit()]);
+      await loadTrading();
     } catch (error) {
       status.textContent = error.message;
     } finally {
       closeButton.disabled = closeInput.value !== "CLOSE ALL";
     }
-  });
+    });
+  }
 
-  const broadcastMessage = document.getElementById("broadcast-message");
-  const broadcastConfirm = document.getElementById("broadcast-confirm");
-  const broadcastButton = document.getElementById("broadcast-button");
-  function updateBroadcastButton() {
-    document.getElementById("broadcast-count").textContent = `${broadcastMessage.value.length} / 4096`;
-    broadcastButton.disabled = !broadcastMessage.value.trim() || !broadcastConfirm.checked;
-  }
-  broadcastMessage.addEventListener("input", updateBroadcastButton);
-  broadcastConfirm.addEventListener("change", updateBroadcastButton);
-  if (!isOperator) {
-    document.getElementById("close-all-confirm").disabled = true;
-    document.getElementById("close-all-button").hidden = true;
-    broadcastMessage.disabled = true;
-    broadcastConfirm.disabled = true;
-    broadcastButton.hidden = true;
-  }
-  broadcastButton.addEventListener("click", async () => {
-    if (!broadcastConfirm.checked || !broadcastMessage.value.trim()) return;
-    if (!window.confirm("Send this plain-text announcement to active subscribers with connected exchanges?")) return;
-    const status = document.getElementById("broadcast-status");
-    status.textContent = "Queueing broadcast…";
-    broadcastButton.disabled = true;
-    try {
-      const result = await api("/admin/api/jobs/broadcast", {
-        method: "POST",
-        body: JSON.stringify({
-          message: broadcastMessage.value.trim(),
-          confirmed: true,
-        }),
-      });
-      broadcastConfirm.checked = false;
-      updateBroadcastButton();
-      await pollJob(result.job_id, status);
-      await loadAudit();
-    } catch (error) {
-      status.textContent = error.message;
+  if (page === "broadcast") {
+    const broadcastMessage = document.getElementById("broadcast-message");
+    const broadcastConfirm = document.getElementById("broadcast-confirm");
+    const broadcastButton = document.getElementById("broadcast-button");
+    function updateBroadcastButton() {
+      document.getElementById("broadcast-count").textContent = `${broadcastMessage.value.length} / 4096`;
+      broadcastButton.disabled = !isOperator || !broadcastMessage.value.trim() || !broadcastConfirm.checked;
     }
-  });
+    broadcastMessage.addEventListener("input", updateBroadcastButton);
+    broadcastConfirm.addEventListener("change", updateBroadcastButton);
+    if (!isOperator) {
+      broadcastMessage.disabled = true;
+      broadcastConfirm.disabled = true;
+      broadcastButton.hidden = true;
+    }
+    broadcastButton.addEventListener("click", async () => {
+      if (!broadcastConfirm.checked || !broadcastMessage.value.trim()) return;
+      if (!window.confirm("Send this plain-text announcement to active subscribers with connected exchanges?")) return;
+      const status = document.getElementById("broadcast-status");
+      status.textContent = "Queueing broadcast…";
+      broadcastButton.disabled = true;
+      try {
+        const result = await api("/admin/api/jobs/broadcast", {
+          method: "POST",
+          body: JSON.stringify({
+            message: broadcastMessage.value.trim(),
+            confirmed: true,
+          }),
+        });
+        broadcastConfirm.checked = false;
+        updateBroadcastButton();
+        await pollJob(result.job_id, status);
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    });
+  }
 
-  runLoad(loadOverview);
+  runLoad(pageLoaders[page] || (() => Promise.resolve()));
 })();

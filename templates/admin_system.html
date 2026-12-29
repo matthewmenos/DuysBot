@@ -1,0 +1,13 @@
+{% extends "admin_base.html" %}
+{% block admin_content %}
+<section class="admin-page-content" id="admin-system">
+  <div class="section-heading"><div><p class="eyebrow">SERVICE STATUS</p><h1>System health</h1>
+    <p class="section-copy">In-process service counters and available encrypted database backups.</p></div></div>
+  <div class="content-grid">
+    <article class="panel"><div class="panel-heading"><div><p class="eyebrow">RUNTIME</p><h2>Process metrics</h2></div></div><div id="system-metrics" class="data-list">Loading…</div></article>
+    <article class="panel"><div class="panel-heading"><div><p class="eyebrow">RECOVERY</p><h2>Database backups</h2></div></div><div id="backup-list" class="data-list">Loading…</div></article>
+  </div>
+  <article class="panel"><div class="panel-heading"><div><p class="eyebrow">SCHEDULER</p><h2>Job monitor</h2></div>
+    <button class="button button-quiet" id="refresh-scheduler" type="button">Refresh</button></div><div id="scheduler-health" class="data-list">Loading…</div></article>
+</section>
+{% endblock %}

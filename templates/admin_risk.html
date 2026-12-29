@@ -1,0 +1,15 @@
+{% extends "admin_base.html" %}
+{% block admin_content %}
+<section class="admin-page-content" id="admin-risk">
+  <div class="section-heading"><div><p class="eyebrow">EXPOSURE MONITORING</p><h1>Risk overview</h1>
+    <p class="section-copy">Current open-position exposure grouped by market and account. This is a monitoring view, not a liquidation estimate.</p></div>
+    <button class="button button-outline" data-refresh type="button">Refresh</button></div>
+  <div class="metric-grid" id="risk-cards"></div>
+  <div class="content-grid">
+    <article class="panel"><div class="panel-heading"><div><p class="eyebrow">MARKET EXPOSURE</p><h2>By symbol</h2></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Symbol</th><th>Positions</th><th>Users</th><th>Exposure</th></tr></thead><tbody id="risk-symbols"></tbody></table></div></article>
+    <article class="panel"><div class="panel-heading"><div><p class="eyebrow">LARGEST ACCOUNTS</p><h2>By user</h2></div></div>
+      <div class="table-wrap"><table><thead><tr><th>User</th><th>Positions</th><th>Exposure</th><th>Limit</th></tr></thead><tbody id="risk-users"></tbody></table></div></article>
+  </div>
+</section>
+{% endblock %}

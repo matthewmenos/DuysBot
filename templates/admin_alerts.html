@@ -1,0 +1,9 @@
+{% extends "admin_base.html" %}
+{% block admin_content %}
+<section class="admin-page-content" id="admin-alerts">
+  <div class="section-heading"><div><p class="eyebrow">INCIDENT RESPONSE</p><h1>Alerts</h1>
+    <p class="section-copy">Operational issues and notification failures requiring review.</p></div>
+    <label class="filter-row">Show <select id="alert-status"><option value="open">Open</option><option value="resolved">Resolved</option><option value="all">All</option></select></label></div>
+  <article class="panel"><div class="table-wrap"><table><thead><tr><th>Severity</th><th>Alert</th><th>Source</th><th>Updated</th><th></th></tr></thead><tbody id="alerts-table"></tbody></table></div></article>
+</section>
+{% endblock %}

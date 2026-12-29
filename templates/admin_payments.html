@@ -1,0 +1,13 @@
+{% extends "admin_base.html" %}
+{% block admin_content %}
+<section class="admin-page-content" id="admin-payments">
+  <div class="section-heading"><div><p class="eyebrow">REVENUE OPERATIONS</p><h1>Payments</h1>
+    <p class="section-copy">Review crypto payment submissions and subscription history.</p></div></div>
+  <div class="panel">
+    <div class="filter-row"><label for="payment-status">Payment status</label>
+      <select id="payment-status"><option value="pending">Pending</option><option value="confirmed">Confirmed</option><option value="rejected">Rejected</option></select></div>
+    <div class="table-wrap"><table><thead><tr><th>User</th><th>Amount</th><th>Plan</th><th>Reference</th><th>Submitted</th><th>Status / action</th></tr></thead>
+      <tbody id="payments-table"><tr><td colspan="6" class="empty-state">Loading payments…</td></tr></tbody></table></div>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,23 @@
+{% extends "admin_base.html" %}
+{% block admin_content %}
+<section class="admin-page-content" id="admin-trading">
+  <div class="section-heading"><div><p class="eyebrow">LIVE OPERATIONS</p><h1>Trading</h1>
+    <p class="section-copy">Monitor positions and manage the platform-wide live-trading gate.</p></div></div>
+  <article class="panel control-panel"><div><p class="eyebrow">GLOBAL LIVE-ENTRY GATE</p><h2 id="trading-gate-title">Loading…</h2>
+    <p class="muted-copy" id="trading-gate-copy">A pause prevents new live entries. It does not close existing positions.</p></div>
+    <button class="button button-primary" id="toggle-trading" type="button" disabled>Loading…</button></article>
+  <article class="panel danger-panel"><div><p class="eyebrow">HIGH-IMPACT ACTION</p><h2>Close all platform positions</h2>
+    <p class="muted-copy">This attempts to close open exchange positions and stops affected users' auto-trading. The global entry gate will remain paused. Failed exchange operations are reported, not retried blindly.</p></div>
+    <label for="close-all-confirm">Type <strong>CLOSE ALL</strong> to enable</label>
+    <div class="action-row"><input id="close-all-confirm" autocomplete="off" placeholder="CLOSE ALL">
+      <button class="button button-danger" id="close-all-button" type="button" disabled>Queue emergency close</button></div>
+    <p class="form-status" id="close-all-status" role="status"></p></article>
+  <article class="panel"><div class="panel-heading"><div><p class="eyebrow">OPEN POSITIONS</p><h2>Current trades</h2></div>
+    <button class="button button-quiet" data-refresh type="button">Refresh</button></div>
+    <div class="table-wrap"><table><thead><tr><th>User</th><th>Symbol</th><th>Side</th><th>Entry</th><th>Size</th><th>Exchange</th><th>Opened</th></tr></thead>
+      <tbody id="open-trades-table"><tr><td colspan="7" class="empty-state">Loading trades…</td></tr></tbody></table></div></article>
+  <article class="panel"><div class="panel-heading"><div><p class="eyebrow">RECENT ACTIVITY</p><h2>Trade history</h2></div></div>
+    <div class="table-wrap"><table><thead><tr><th>User</th><th>Symbol</th><th>Status</th><th>PnL</th><th>Opened</th><th>Closed</th></tr></thead>
+      <tbody id="recent-trades-table"><tr><td colspan="6" class="empty-state">Loading trades…</td></tr></tbody></table></div></article>
+</section>
+{% endblock %}

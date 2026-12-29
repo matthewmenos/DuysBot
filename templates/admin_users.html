@@ -1,0 +1,24 @@
+{% extends "admin_base.html" %}
+{% block admin_content %}
+<section class="admin-page-content" id="admin-users">
+  <div class="section-heading"><div><p class="eyebrow">ACCOUNT MANAGEMENT</p><h1>Users</h1>
+    <p class="section-copy">Search accounts and review access, trade settings, and activity.</p></div></div>
+  <div class="panel">
+    <form class="search-row" id="user-search-form">
+      <label class="sr-only" for="user-search">Search by Telegram ID or username</label>
+      <input id="user-search" name="q" type="search" maxlength="80" placeholder="Search ID or username">
+      <button class="button button-primary" type="submit">Search</button>
+    </form>
+    <div class="table-wrap"><table><thead><tr><th>Telegram ID</th><th>Username</th><th>Access</th><th>Exchange</th><th>Trading</th><th>Open</th><th></th></tr></thead>
+      <tbody id="users-table"><tr><td colspan="7" class="empty-state">Loading users…</td></tr></tbody></table></div>
+    <div class="pagination-row"><span id="users-page-label">Page 1</span><div>
+      <button class="button button-quiet" id="users-prev" type="button">Previous</button>
+      <button class="button button-quiet" id="users-next" type="button">Next</button></div></div>
+  </div>
+  <article class="panel detail-panel" id="user-detail-panel" hidden>
+    <div class="panel-heading"><div><p class="eyebrow">ACCOUNT DETAIL</p><h2 id="user-detail-title">User</h2></div>
+      <button class="button button-quiet" id="close-user-detail" type="button">Close</button></div>
+    <div id="user-detail-content"></div>
+  </article>
+</section>
+{% endblock %}

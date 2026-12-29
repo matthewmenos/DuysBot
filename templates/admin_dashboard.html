@@ -1,218 +1,24 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="noindex, nofollow">
-  <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>Admin control room — DUYS Trading Bot</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
-  <script defer src="{{ url_for('static', filename='admin.js') }}"></script>
-</head>
-<body class="admin-page" data-admin-role="{{ admin_role }}">
-  <header class="admin-topbar">
-    <a class="admin-brand" href="/admin" aria-label="DUYS admin home">
-      <span class="admin-brand-icon" aria-hidden="true">D</span>
-      <span>DUYS <small>CONTROL ROOM</small></span>
-    </a>
-    <div class="topbar-actions">
-      <span class="admin-identity">Telegram {{ admin_role }} <strong>{{ admin_id }}</strong></span>
-      <form method="post" action="{{ url_for('admin_logout') }}">
-        <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="button button-quiet" type="submit">Sign out</button>
-      </form>
-    </div>
-  </header>
-
-  <div class="admin-shell">
-    <aside class="admin-sidebar">
-      <p class="sidebar-label">OPERATIONS</p>
-      <nav class="admin-nav" aria-label="Admin sections">
-        <button class="nav-item is-active" data-section="overview" type="button">Overview</button>
-        <button class="nav-item" data-section="users" type="button">Users</button>
-        <button class="nav-item" data-section="payments" type="button">Payments</button>
-        <button class="nav-item" data-section="revenue" type="button">Revenue</button>
-        <button class="nav-item" data-section="trading" type="button">Trading</button>
-        <button class="nav-item" data-section="risk" type="button">Risk</button>
-        <button class="nav-item" data-section="exchanges" type="button">Exchange health</button>
-        <button class="nav-item" data-section="support" type="button">Support inbox</button>
-        <button class="nav-item" data-section="alerts" type="button">Alerts</button>
-        <button class="nav-item" data-section="system" type="button">System health</button>
-        <button class="nav-item" data-section="audit" type="button">Audit log</button>
-        <button class="nav-item" data-section="broadcast" type="button">Broadcast</button>
-      </nav>
-      <div class="sidebar-foot">
-        <span class="status-dot" id="sidebar-status-dot"></span>
-        <span id="sidebar-status">Checking bot status…</span>
-      </div>
-    </aside>
-
-    <main class="admin-main">
-      <div class="notice notice-error global-error" id="global-error" role="alert" hidden></div>
-      <section class="admin-section is-visible" id="section-overview">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">PLATFORM SNAPSHOT</p>
-            <h1>Overview</h1>
-            <p class="section-copy">A live view of users, trading, subscriptions, and service activity.</p>
-          </div>
-          <button class="button button-outline" data-refresh type="button">Refresh data</button>
-        </div>
-        <div class="metric-grid" id="overview-cards" aria-live="polite"></div>
-        <div class="content-grid">
-          <article class="panel">
-            <div class="panel-heading">
-              <div><p class="eyebrow">LAST 14 DAYS</p><h2>Closed-trade activity</h2></div>
-              <span class="panel-note">Realized PnL · USDT</span>
-            </div>
-            <div class="activity-chart" id="activity-chart"></div>
-          </article>
-          <article class="panel quick-status">
-            <div class="panel-heading"><div><p class="eyebrow">LIVE SAFETY</p><h2>Trading gate</h2></div></div>
-            <p class="status-line" id="overview-trading-state">Loading…</p>
-            <p class="muted-copy">Pausing blocks new live entries; open positions remain open until separately closed.</p>
-            <button class="button button-outline" data-go="trading" type="button">Open trading controls</button>
-          </article>
-        </div>
-      </section>
-
-      <section class="admin-section" id="section-users">
-        <div class="section-heading">
-          <div><p class="eyebrow">ACCOUNT MANAGEMENT</p><h1>Users</h1><p class="section-copy">Search accounts and review access, trade settings, and activity.</p></div>
-        </div>
-        <div class="panel">
-          <form class="search-row" id="user-search-form">
-            <label class="sr-only" for="user-search">Search by Telegram ID or username</label>
-            <input id="user-search" name="q" type="search" maxlength="80" placeholder="Search ID or username">
-            <button class="button button-primary" type="submit">Search</button>
-          </form>
-          <div class="table-wrap">
-            <table><thead><tr><th>Telegram ID</th><th>Username</th><th>Access</th><th>Exchange</th><th>Trading</th><th>Open</th><th></th></tr></thead>
-              <tbody id="users-table"><tr><td colspan="7" class="empty-state">Loading users…</td></tr></tbody>
-            </table>
-          </div>
-          <div class="pagination-row"><span id="users-page-label">Page 1</span><div><button class="button button-quiet" id="users-prev" type="button">Previous</button><button class="button button-quiet" id="users-next" type="button">Next</button></div></div>
-        </div>
-        <article class="panel detail-panel" id="user-detail-panel" hidden>
-          <div class="panel-heading"><div><p class="eyebrow">ACCOUNT DETAIL</p><h2 id="user-detail-title">User</h2></div><button class="button button-quiet" id="close-user-detail" type="button">Close</button></div>
-          <div id="user-detail-content"></div>
-        </article>
-      </section>
-
-      <section class="admin-section" id="section-payments">
-        <div class="section-heading"><div><p class="eyebrow">REVENUE OPERATIONS</p><h1>Payments</h1><p class="section-copy">Review crypto payment submissions and subscription history.</p></div></div>
-        <div class="panel">
-          <div class="filter-row">
-            <label for="payment-status">Payment status</label>
-            <select id="payment-status"><option value="pending">Pending</option><option value="confirmed">Confirmed</option><option value="rejected">Rejected</option></select>
-          </div>
-          <div class="table-wrap"><table><thead><tr><th>User</th><th>Amount</th><th>Plan</th><th>Reference</th><th>Submitted</th><th>Status / action</th></tr></thead>
-            <tbody id="payments-table"><tr><td colspan="6" class="empty-state">Loading payments…</td></tr></tbody></table></div>
-        </div>
-      </section>
-
-      <section class="admin-section" id="section-revenue">
-        <div class="section-heading"><div><p class="eyebrow">SUBSCRIPTION OPERATIONS</p><h1>Revenue</h1><p class="section-copy">Recorded confirmed payments, subscriber conversion, pending reviews, and upcoming expiries.</p></div>
-          <label class="filter-row">Period <select id="revenue-days"><option value="30">30 days</option><option value="90">90 days</option><option value="365">365 days</option></select></label>
-        </div>
-        <div class="metric-grid" id="revenue-cards"></div>
-        <article class="panel"><div class="panel-heading"><div><p class="eyebrow">DAILY SUMMARY</p><h2>Confirmed revenue</h2></div></div>
-          <div class="table-wrap"><table><thead><tr><th>Date</th><th>Payments</th><th>Revenue</th></tr></thead><tbody id="revenue-table"></tbody></table></div></article>
-      </section>
-
-      <section class="admin-section" id="section-trading">
-        <div class="section-heading"><div><p class="eyebrow">LIVE OPERATIONS</p><h1>Trading</h1><p class="section-copy">Monitor positions and manage the platform-wide live-trading gate.</p></div></div>
-        <article class="panel control-panel">
-          <div><p class="eyebrow">GLOBAL LIVE-ENTRY GATE</p><h2 id="trading-gate-title">Loading…</h2><p class="muted-copy" id="trading-gate-copy">A pause prevents new live entries. It does not close existing positions.</p></div>
-          <button class="button button-primary" id="toggle-trading" type="button" disabled>Loading…</button>
-        </article>
-        <article class="panel danger-panel">
-          <div><p class="eyebrow">HIGH-IMPACT ACTION</p><h2>Close all platform positions</h2>
-            <p class="muted-copy">This attempts to close open exchange positions and stops affected users' auto-trading. The global entry gate will remain paused. Failed exchange operations are reported, not retried blindly.</p></div>
-          <label for="close-all-confirm">Type <strong>CLOSE ALL</strong> to enable</label>
-          <div class="action-row"><input id="close-all-confirm" autocomplete="off" placeholder="CLOSE ALL"><button class="button button-danger" id="close-all-button" type="button" disabled>Queue emergency close</button></div>
-          <p class="form-status" id="close-all-status" role="status"></p>
-        </article>
-        <article class="panel">
-          <div class="panel-heading"><div><p class="eyebrow">OPEN POSITIONS</p><h2>Current trades</h2></div><button class="button button-quiet" data-refresh type="button">Refresh</button></div>
-          <div class="table-wrap"><table><thead><tr><th>User</th><th>Symbol</th><th>Side</th><th>Entry</th><th>Size</th><th>Exchange</th><th>Opened</th></tr></thead>
-            <tbody id="open-trades-table"><tr><td colspan="7" class="empty-state">Loading trades…</td></tr></tbody></table></div>
-        </article>
-        <article class="panel">
-          <div class="panel-heading"><div><p class="eyebrow">RECENT ACTIVITY</p><h2>Trade history</h2></div></div>
-          <div class="table-wrap"><table><thead><tr><th>User</th><th>Symbol</th><th>Status</th><th>PnL</th><th>Opened</th><th>Closed</th></tr></thead>
-            <tbody id="recent-trades-table"><tr><td colspan="6" class="empty-state">Loading trades…</td></tr></tbody></table></div>
-        </article>
-      </section>
-
-      <section class="admin-section" id="section-risk">
-        <div class="section-heading"><div><p class="eyebrow">EXPOSURE MONITORING</p><h1>Risk overview</h1><p class="section-copy">Current open-position exposure grouped by market and account. This is a monitoring view, not a liquidation estimate.</p></div><button class="button button-outline" data-refresh type="button">Refresh</button></div>
-        <div class="metric-grid" id="risk-cards"></div>
-        <div class="content-grid">
-          <article class="panel"><div class="panel-heading"><div><p class="eyebrow">MARKET EXPOSURE</p><h2>By symbol</h2></div></div>
-            <div class="table-wrap"><table><thead><tr><th>Symbol</th><th>Positions</th><th>Users</th><th>Exposure</th></tr></thead><tbody id="risk-symbols"></tbody></table></div></article>
-          <article class="panel"><div class="panel-heading"><div><p class="eyebrow">LARGEST ACCOUNTS</p><h2>By user</h2></div></div>
-            <div class="table-wrap"><table><thead><tr><th>User</th><th>Positions</th><th>Exposure</th><th>Limit</th></tr></thead><tbody id="risk-users"></tbody></table></div></article>
-        </div>
-      </section>
-
-      <section class="admin-section" id="section-exchanges">
-        <div class="section-heading"><div><p class="eyebrow">CREDENTIAL CONNECTIVITY</p><h1>Exchange health</h1><p class="section-copy">Read-only balance connectivity tests. Credentials are never shown or returned.</p></div><button class="button button-outline" data-refresh type="button">Refresh</button></div>
-        <article class="panel"><div class="table-wrap"><table><thead><tr><th>User</th><th>Exchange</th><th>Last result</th><th>Tested</th><th></th></tr></thead><tbody id="exchange-health-table"></tbody></table></div></article>
-      </section>
-
-      <section class="admin-section" id="section-support">
-        <div class="section-heading"><div><p class="eyebrow">CUSTOMER CARE</p><h1>Support inbox</h1><p class="section-copy">Tickets are stored even when Telegram delivery fails. Failed admin DMs are retried and surfaced as alerts.</p></div></div>
-        <div class="panel">
-          <div class="support-toolbar">
-            <label for="support-status">Ticket status</label><select id="support-status"><option value="open">Open</option><option value="replied">Replied</option><option value="closed">Closed</option><option value="all">All tickets</option></select>
-            <input id="support-search" type="search" maxlength="100" placeholder="Search ID, username, or message">
-            <button class="button button-outline" id="support-search-button" type="button">Search</button>
-          </div>
-          <div class="support-layout">
-            <div class="table-wrap"><table><thead><tr><th>Ticket</th><th>User</th><th>Status</th><th>Replies</th><th>Delivery</th><th></th></tr></thead><tbody id="support-table"></tbody></table></div>
-            <article class="support-thread" id="support-thread"><p class="empty-state">Select a support ticket to view its conversation.</p></article>
-          </div>
-        </div>
-      </section>
-
-      <section class="admin-section" id="section-alerts">
-        <div class="section-heading"><div><p class="eyebrow">INCIDENT RESPONSE</p><h1>Alerts</h1><p class="section-copy">Operational issues and notification failures requiring review.</p></div>
-          <label class="filter-row">Show <select id="alert-status"><option value="open">Open</option><option value="resolved">Resolved</option><option value="all">All</option></select></label>
-        </div>
-        <article class="panel"><div class="table-wrap"><table><thead><tr><th>Severity</th><th>Alert</th><th>Source</th><th>Updated</th><th></th></tr></thead><tbody id="alerts-table"></tbody></table></div></article>
-      </section>
-
-      <section class="admin-section" id="section-system">
-        <div class="section-heading"><div><p class="eyebrow">SERVICE STATUS</p><h1>System health</h1><p class="section-copy">In-process service counters and available encrypted database backups.</p></div></div>
-        <div class="content-grid">
-          <article class="panel"><div class="panel-heading"><div><p class="eyebrow">RUNTIME</p><h2>Process metrics</h2></div></div><div id="system-metrics" class="data-list">Loading…</div></article>
-          <article class="panel"><div class="panel-heading"><div><p class="eyebrow">RECOVERY</p><h2>Database backups</h2></div></div><div id="backup-list" class="data-list">Loading…</div></article>
-        </div>
-        <article class="panel"><div class="panel-heading"><div><p class="eyebrow">SCHEDULER</p><h2>Job monitor</h2></div><button class="button button-quiet" id="refresh-scheduler" type="button">Refresh</button></div><div id="scheduler-health" class="data-list">Loading…</div></article>
-      </section>
-
-      <section class="admin-section" id="section-audit">
-        <div class="section-heading"><div><p class="eyebrow">ACCOUNTABILITY</p><h1>Audit log</h1><p class="section-copy">Recent administrative and platform events. Sensitive fields are redacted.</p></div></div>
-        <div class="panel"><form class="search-row" id="audit-search-form"><input id="audit-user-filter" type="number" min="1" placeholder="Filter by Telegram ID"><input id="audit-event-filter" maxlength="100" placeholder="Exact event type"><button class="button button-outline" type="submit">Filter</button></form>
-          <div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor / user</th><th>Event</th><th>Details</th></tr></thead>
-          <tbody id="audit-table"><tr><td colspan="4" class="empty-state">Loading audit log…</td></tr></tbody></table></div></div>
-      </section>
-
-      <section class="admin-section" id="section-broadcast">
-        <div class="section-heading"><div><p class="eyebrow">MESSAGING</p><h1>Broadcast</h1><p class="section-copy">Send a plain-text announcement to active subscribers with connected exchanges.</p></div></div>
-        <article class="panel broadcast-panel">
-          <label for="broadcast-message">Announcement text</label>
-          <textarea id="broadcast-message" maxlength="4096" rows="7" placeholder="Write the announcement…"></textarea>
-          <div class="form-foot"><span id="broadcast-count">0 / 4096</span><label class="check-row"><input id="broadcast-confirm" type="checkbox"> I reviewed this message and confirm it should be sent.</label></div>
-          <button class="button button-primary" id="broadcast-button" type="button" disabled>Queue broadcast</button>
-          <p class="form-status" id="broadcast-status" role="status"></p>
-        </article>
-      </section>
-    </main>
+{% extends "admin_base.html" %}
+{% block admin_content %}
+<section class="admin-page-content" id="admin-overview">
+  <div class="section-heading">
+    <div><p class="eyebrow">PLATFORM SNAPSHOT</p><h1>Overview</h1>
+      <p class="section-copy">A live view of users, trading, subscriptions, and service activity.</p></div>
+    <button class="button button-outline" data-refresh type="button">Refresh data</button>
   </div>
-</body>
-</html>
+  <div class="metric-grid" id="overview-cards" aria-live="polite"></div>
+  <div class="content-grid">
+    <article class="panel">
+      <div class="panel-heading"><div><p class="eyebrow">LAST 14 DAYS</p><h2>Closed-trade activity</h2></div>
+        <span class="panel-note">Realized PnL · USDT</span></div>
+      <div class="activity-chart" id="activity-chart"></div>
+    </article>
+    <article class="panel quick-status">
+      <div class="panel-heading"><div><p class="eyebrow">LIVE SAFETY</p><h2>Trading gate</h2></div></div>
+      <p class="status-line" id="overview-trading-state">Loading…</p>
+      <p class="muted-copy">Pausing blocks new live entries; open positions remain open until separately closed.</p>
+      <a class="button button-outline" href="{{ url_for('admin_page', page='trading') }}">Open trading controls</a>
+    </article>
+  </div>
+</section>
+{% endblock %}
