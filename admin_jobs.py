@@ -137,16 +137,26 @@ async def _broadcast(application, job: dict) -> dict:
     sent = 0
     failed = 0
     for user_id in user_ids:
-        try:
-            await application.bot.send_message(chat_id=user_id, text=message)
-            sent += 1
-        except Exception as exc:
-            failed += 1
-            logger.warning("Admin broadcast delivery failed for user %s: %s", user_id, exc)
-            retry_after = getattr(exc, "retry_after", None)
-            if retry_after:
-                await asyncio.sleep(min(float(retry_after), 60))
-        if sent and sent % 20 == 0:
+        delivered = False
+        for attempt in range(3):
+            try:
+                await application.bot.send_message(chat_id=user_id, text=message)
+                sent += 1
+                delivered = True
+                break
+            except Exception as exc:
+                retry_after = getattr(exc, "retry_after", None)
+                if retry_after is not None and attempt < 2:
+                    await asyncio.sleep(max(0, float(retry_after)))
+                    continue
+                failed += 1
+                logger.warning(
+                    "Admin broadcast delivery failed for user %s: %s",
+                    user_id,
+                    exc,
+                )
+                break
+        if delivered and sent % 20 == 0:
             await asyncio.sleep(1)
 
     result = {"total": len(user_ids), "sent": sent, "failed": failed}
