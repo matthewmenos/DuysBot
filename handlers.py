@@ -81,6 +81,10 @@ from support_handlers import (
 
 # ── Auto-delete helper ────────────────────────────────────────────────────────
 _DELETE_DELAY = 120  # seconds before sensitive messages self-delete
+API_KEY_SAFETY_NOTE = (
+    "🔒 Use a dedicated API key with only the required read and spot-trading permissions. "
+    "Never enable withdrawals; enable IP restrictions where supported."
+)
 
 async def _delete_message(context: ContextTypes.DEFAULT_TYPE) -> None:
     """job_queue callback — silently deletes a message."""
@@ -357,9 +361,12 @@ async def start_trade(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"USDT Balance:  <code>{usdt_balance:.8f}</code>\n"
         f"Take Profit:   <code>{tp_label}</code>\n"
         f"Stop Loss:     <code>{sl_label}</code>\n\n"
+        f"Execution:     <code>{'PAPER — simulated' if bool(s.get('paper_mode', 1)) else ('LIVE — real orders' if bool(s.get('live_trading_confirmed', 0)) else 'LIVE — confirmation required')}</code>\n\n"
         f"<b>🤖 Auto Trade</b> — Bot scans signals every 60s and buys automatically.\n\n"
         f"<b>👆 Manual Trade</b> — You tap <b>🟢 Start Now</b> to buy whenever you're ready. "
-        f"TP/SL still close the trade automatically.\n\n"
+        f"The bot monitors TP/SL and submits an exchange exit when triggered; outages and price gaps can delay or prevent it.\n\n"
+        f"💡 Paper mode is the default. Live trading requires configured positive risk limits; "
+        f"Auto mode also requires trade confirmations.\n\n"
         f"{'✅ Current mode: <b>Auto</b>' if cur_mode == 'auto' else '✅ Current mode: <b>Manual</b>'} — tap to confirm or switch:",
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode=ParseMode.HTML
@@ -438,6 +445,10 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
          InlineKeyboardButton("📏 Exposure Limits", callback_data="set_exposure_limits")],
         [InlineKeyboardButton("⚖️ Risk & Drawdown", callback_data="set_risk_limits")],
         [InlineKeyboardButton(
+            f"🧪 Paper Mode {'ON' if bool(s.get('paper_mode', 1)) else ('OFF — LIVE' if bool(s.get('live_trading_confirmed', 0)) else 'OFF — CONFIRM LIVE')}",
+            callback_data="toggle_paper_mode"
+        )],
+        [InlineKeyboardButton(
             f"✅ Confirm Trades" if confirm_on else "⬜ Confirm Trades",
             callback_data="toggle_confirm"
         ),
@@ -482,9 +493,10 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"⚙️ <b>Your Settings</b>\n\n"
         f"Exchange:          <code>{label}</code>\n"
         f"Symbol(s):         <code>{multi_sym_display}</code>\n"
+        f"Execution Mode:    <code>{'PAPER — simulated' if bool(s.get('paper_mode', 1)) else ('LIVE — real orders' if bool(s.get('live_trading_confirmed', 0)) else 'LIVE — confirmation required')}</code>\n"
         f"Trade Amount:      <code>{s['trade_amount']} USDT</code>\n"
-        f"Total Exposure:    <code>{'Unlimited' if float(s.get('max_total_exposure_usdt',0) or 0)==0 else str(s.get('max_total_exposure_usdt'))+' USDT'}</code>\n"
-        f"Symbol Exposure:   <code>{'Unlimited' if float(s.get('max_symbol_exposure_usdt',0) or 0)==0 else str(s.get('max_symbol_exposure_usdt'))+' USDT'}</code>\n"
+        f"Total Exposure:    <code>{'Not set — live blocked' if float(s.get('max_total_exposure_usdt',0) or 0)==0 else str(s.get('max_total_exposure_usdt'))+' USDT'}</code>\n"
+        f"Symbol Exposure:   <code>{'Not set — live blocked' if float(s.get('max_symbol_exposure_usdt',0) or 0)==0 else str(s.get('max_symbol_exposure_usdt'))+' USDT'}</code>\n"
         f"Kill Switch:       <code>{'ON 🛑' if kill_switch_on else 'OFF ✅'}</code>\n"
         f"Risk / Trade:      <code>{float(s.get('risk_pct_per_trade',0) or 0):.2f}%</code>\n"
         f"Daily Drawdown:    <code>{float(s.get('max_daily_drawdown_pct',0) or 0):.2f}%</code>\n"
@@ -497,6 +509,8 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Arb Alerts:        <code>{'ON ✅' if arb_alerts_on else 'OFF ⬜'}</code>\n"
         f"Trade Mode:        <code>{'🤖 Auto' if s.get('trade_mode','auto')=='auto' else '👆 Manual'}</code>\n"
         f"{mexc_warning}\n"
+        f"💡 Live trading requires positive risk, exposure, and drawdown limits plus explicit live-mode confirmation. "
+        f"Stops and limits reduce risk but cannot guarantee execution or prevent losses.\n\n"
         f"Tap a button to update:",
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode=ParseMode.HTML
@@ -1680,6 +1694,16 @@ async def _activate_trading(context, uid: int, mode: str, usdt_balance: float):
             parse_mode="HTML"
         )
         return
+    if not bool(s.get("paper_mode", 1)):
+        from trading_safety import live_risk_configuration_error
+        risk_error = live_risk_configuration_error({**s, "trade_mode": mode})
+        if risk_error:
+            await context.bot.send_message(
+                chat_id=uid,
+                text=f"🛑 <b>Live trading not started</b>\n\n{risk_error}",
+                parse_mode="HTML",
+            )
+            return
     update_setting(uid, "trading_on", 1)
     update_setting(uid, "trade_mode", mode)
 
@@ -1709,13 +1733,15 @@ async def _activate_trading(context, uid: int, mode: str, usdt_balance: float):
     await context.bot.send_message(
         chat_id=uid,
         text=(
-            f"✅ <b>Trading ENABLED</b>\n\n"
+            f"✅ <b>{'Paper trading' if bool(s.get('paper_mode', 1)) else 'Live trading'} ENABLED</b>\n\n"
             f"Symbol:        <code>{s['symbol']}</code>\n"
             f"Trade Amount:  <code>{s['trade_amount']:.2f} USDT</code>\n"
             f"USDT Balance:  <code>{usdt_balance:.8f}</code>\n"
             f"Take Profit:   <code>{tp_label}</code>\n"
             f"Stop Loss:     <code>{sl_label}</code>\n\n"
-            f"{mode_desc}"
+            f"{mode_desc}\n\n"
+            f"💡 Stops are not guaranteed to fill during outages, gaps, or low liquidity. "
+            f"/stop_trade stops new entries; it does not close open positions. Use /panic only for emergency closure."
         ),
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode=ParseMode.HTML
@@ -2027,6 +2053,81 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.HTML
         )
 
+    elif data == "toggle_paper_mode":
+        s = get_settings(uid)
+        if bool(s.get("paper_mode", 1)):
+            await _request_live_mode_confirmation(query.message, uid)
+        else:
+            if not bool(s.get("live_trading_confirmed", 0)):
+                await _request_live_mode_confirmation(query.message, uid)
+                return
+            if get_open_trades(uid):
+                await query.message.reply_text(
+                    "🛑 Close or manage your open live positions before switching to paper mode. "
+                    "/stop_trade stops new entries but does not close positions."
+                )
+                return
+            await _request_paper_mode_confirmation(query.message, uid)
+
+    elif data == "paper_live_confirm":
+        s = get_settings(uid)
+        if (
+            not bool(s.get("paper_mode", 1))
+            and bool(s.get("live_trading_confirmed", 0))
+        ):
+            await query.message.reply_text("Live mode is already enabled.")
+            return
+        from trading_safety import live_risk_configuration_error
+        risk_error = live_risk_configuration_error(
+            s, require_live_confirmation=False
+        )
+        if risk_error:
+            await query.message.reply_text(
+                f"🛑 <b>Live mode unavailable</b>\n\n{risk_error}",
+                parse_mode="HTML",
+            )
+            return
+        if get_open_paper_trades(uid):
+            await query.message.reply_text(
+                "🛑 Close your open paper positions before switching to live mode. "
+                "Paper positions are simulated and are not exchange holdings."
+            )
+            return
+        update_setting(uid, "paper_mode", 0)
+        update_setting(uid, "live_trading_confirmed", 1)
+        write_audit(uid, "setting_change", {"key": "paper_mode", "new": False})
+        await query.message.reply_text(
+            "⚠️ <b>Live mode enabled.</b> Real spot orders are now possible when trading is active. "
+            "Review your exchange permissions and limits. Use /paper to return to simulation.",
+            parse_mode="HTML",
+        )
+
+    elif data == "paper_live_cancel":
+        await query.message.reply_text("No change was made; live mode was not confirmed.")
+
+    elif data == "paper_mode_cancel":
+        await query.message.reply_text("No mode change was made.")
+
+    elif data == "paper_mode_confirm":
+        if get_open_trades(uid):
+            await query.message.reply_text(
+                "🛑 Close or manage your open live positions before switching to paper mode. "
+                "/stop_trade stops new entries but does not close positions."
+            )
+            return
+        s = get_settings(uid)
+        if bool(s.get("paper_mode", 1)):
+            await query.message.reply_text("Paper mode is already on.")
+            return
+        update_setting(uid, "paper_mode", 1)
+        update_setting(uid, "live_trading_confirmed", 0)
+        write_audit(uid, "setting_change", {"key": "paper_mode", "new": True})
+        await query.message.reply_text(
+            "🧪 <b>Paper mode ON</b> — standard bot trades will be simulated. "
+            "Live-only tools such as DCA, Grid, Smart Orders, and TradingView webhooks are blocked, not simulated.",
+            parse_mode="HTML",
+        )
+
     elif data == "toggle_trailing":
         s   = get_settings(uid)
         new = 0 if s.get("trailing_stop", 0) else 1
@@ -2179,7 +2280,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         PENDING_INPUT[uid] = {"field": "max_total_exposure_usdt"}
         await query.message.reply_text(
             "📏 Enter your maximum total open exposure in USDT.\n"
-            "Example: <code>500</code>. Enter <code>0</code> for unlimited.",
+            "Example: <code>500</code>. Entering <code>0</code> disables the limit; live trading requires a positive cap.",
             parse_mode=ParseMode.HTML,
         )
 
@@ -2187,7 +2288,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         PENDING_INPUT[uid] = {"field": "risk_pct_per_trade"}
         await query.message.reply_text(
             "⚖️ Enter risk per trade as a percent of account equity.\n"
-            "Example: <code>1</code> means 1%. Enter <code>0</code> to disable.",
+            "Example: <code>1</code> means 1%. Entering <code>0</code> disables this guard and blocks live trading.",
             parse_mode=ParseMode.HTML,
         )
 
@@ -2371,10 +2472,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 [dict(t) for t in get_open_trades(uid)],
                 s["symbol"],
                 trade_amount,
+                allow_paper=bool(s.get("paper_mode", 1)),
             )
             if safety_error:
                 await query.message.reply_text(
                     f"🛑 <b>Trade blocked</b>\n\n{safety_error}",
+                    parse_mode="HTML",
+                )
+                return
+
+            from trading_safety import live_portfolio_drawdown_error
+            drawdown_error = live_portfolio_drawdown_error(s, uid, exch)
+            if drawdown_error:
+                await query.message.reply_text(
+                    f"🛑 <b>Trade blocked</b>\n\n{drawdown_error}",
                     parse_mode="HTML",
                 )
                 return
@@ -2439,7 +2550,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"Price:  <code>${current_price:,.6f}</code>\n"
                 f"Amount: <code>{trade_amount:.2f} USDT</code>\n"
                 f"TP: <code>{tp_label}</code>  |  SL: <code>{sl_label}</code>\n\n"
-                f"TP/SL will trigger automatically. Tap <b>Buy Again</b> for another entry.",
+                f"The bot monitors TP/SL and submits an exchange exit when triggered; execution is not guaranteed. "
+                f"Tap <b>Buy Again</b> for another entry.",
                 reply_markup=InlineKeyboardMarkup(keyboard),
                 parse_mode=ParseMode.HTML
             )
@@ -2505,6 +2617,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _send_expiring(
             context, query.message.chat_id,
             f"🔑 <b>{EXCHANGE_LABELS.get(exch_id, exch_id)}</b>{passphrase_note}\n\n"
+            f"{API_KEY_SAFETY_NOTE}\n\n"
             f"Please send your <b>API Key</b>:",
         )
 
@@ -2739,6 +2852,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _send_expiring(
             context, query.message.chat_id,
             f"🔑 <b>{EXCHANGE_LABELS.get(exch_id, exch_id)}</b>{passphrase_note}{note_block}\n\n"
+            f"{API_KEY_SAFETY_NOTE}\n\n"
             f"Please send your <b>API Key</b>:",
         )
 
@@ -2766,6 +2880,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _send_expiring(
                 context, query.message.chat_id,
                 f"🔑 <b>{EXCHANGE_LABELS.get(exch_id, exch_id)}</b>{passphrase_note}{note_block}\n\n"
+                f"{API_KEY_SAFETY_NOTE}\n\n"
                 f"Please send your <b>API Key</b>:",
             )
 
@@ -2817,7 +2932,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             PENDING_INPUT[uid] = {"field": "max_daily_drawdown_pct"}
             await update.effective_message.reply_text(
                 f"✅ Risk per trade set to <code>{val:.2f}%</code>.\n\n"
-                "Enter maximum daily drawdown %. Enter <code>0</code> to disable.",
+                "Enter maximum daily drawdown %. Entering <code>0</code> disables this limit and blocks live trading.",
                 parse_mode=ParseMode.HTML,
             )
         except ValueError:
@@ -2832,7 +2947,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             PENDING_INPUT[uid] = {"field": "max_peak_drawdown_pct"}
             await update.effective_message.reply_text(
                 f"✅ Daily drawdown limit set to <code>{val:.2f}%</code>.\n\n"
-                "Enter maximum peak drawdown %. Enter <code>0</code> to disable.",
+                "Enter maximum peak drawdown %. Entering <code>0</code> disables this limit and blocks live trading.",
                 parse_mode=ParseMode.HTML,
             )
         except ValueError:
@@ -2861,7 +2976,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             PENDING_INPUT[uid] = {"field": "max_symbol_exposure_usdt"}
             await update.effective_message.reply_text(
                 f"✅ Total exposure limit set to <code>{val:.2f} USDT</code>.\n\n"
-                "Now enter your maximum exposure per symbol. Enter <code>0</code> for unlimited.",
+                "Now enter your maximum exposure per symbol. Entering <code>0</code> disables the cap and blocks live trading.",
                 parse_mode=ParseMode.HTML,
             )
         except ValueError:
@@ -3106,7 +3221,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         PENDING_INPUT[uid]["field"]   = "api_secret"
         await context.bot.send_message(
             chat_id=uid,
-            text="🔐 API Key saved securely. Now send your <b>API Secret</b>:\n"
+            text="🔐 API Key received. Now send your <b>API Secret</b>:\n"
+                 f"{API_KEY_SAFETY_NOTE}\n"
                  "<i>(This message will also be deleted after saving)</i>",
             parse_mode=ParseMode.HTML
         )
@@ -3125,6 +3241,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await context.bot.send_message(
                 chat_id=uid,
                 text=f"🔑 <b>{EXCHANGE_LABELS.get(exch_id, exch_id)}</b> requires a <b>Passphrase</b>. Please send it:\n"
+                     f"{API_KEY_SAFETY_NOTE}\n"
                      "<i>(Message will be deleted for security)</i>",
                 parse_mode=ParseMode.HTML
             )
@@ -3150,8 +3267,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(
                     chat_id=uid,
                     text=f"✅ <b>{EXCHANGE_LABELS.get(exch_id, exch_id)}</b> keys saved!\n\n"
-                         f"🔒 Stored securely in the database.\n"
-                         f"💡 Run /testexchange to verify read-only access.{mexc_note}",
+                         f"💡 Run /testexchange to verify access. Review key permissions at your exchange; "
+                         f"never enable withdrawals and revoke the key if you suspect exposure.{mexc_note}",
                     parse_mode=ParseMode.HTML
                 )
 
@@ -3180,8 +3297,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await context.bot.send_message(
                 chat_id=uid,
                 text=f"✅ <b>{EXCHANGE_LABELS.get(exch_id, exch_id)}</b> keys saved!\n\n"
-                     f"🔒 Stored securely in the database.\n"
-                     f"💡 Run /testexchange to verify read-only access.",
+                     f"💡 Run /testexchange to verify access. Review key permissions at your exchange; "
+                     f"never enable withdrawals and revoke the key if you suspect exposure.",
                 parse_mode=ParseMode.HTML
             )
 
@@ -3731,32 +3848,77 @@ async def _arb_run_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, edit
 
 # ── Paper Trading ─────────────────────────────────────────────────────────────
 
+async def _request_live_mode_confirmation(message, user_id: int) -> None:
+    settings = get_settings(user_id)
+    if (
+        not bool(settings.get("paper_mode", 1))
+        and bool(settings.get("live_trading_confirmed", 0))
+    ):
+        await message.reply_text("Live mode is already enabled.")
+        return
+    from trading_safety import live_risk_configuration_error
+    risk_error = live_risk_configuration_error(
+        settings, require_live_confirmation=False
+    )
+    if risk_error:
+        await message.reply_text(
+            f"🛑 <b>Live mode unavailable</b>\n\n{risk_error}",
+            parse_mode="HTML",
+        )
+        return
+    if get_open_paper_trades(user_id):
+        await message.reply_text(
+            "🛑 Close your open paper positions before switching to live mode. "
+            "Paper positions are simulated and are not exchange holdings."
+        )
+        return
+    keyboard = [[
+        InlineKeyboardButton("⚠️ Confirm: Enable Live Orders", callback_data="paper_live_confirm"),
+        InlineKeyboardButton("Cancel", callback_data="paper_live_cancel"),
+    ]]
+    await message.reply_text(
+        "⚠️ <b>Switch to LIVE trading?</b>\n\n"
+        "The bot may place real spot orders using your exchange account. "
+        "Configured stops and limits cannot guarantee execution or prevent losses. "
+        "Use API keys without withdrawal permission and review your exchange directly. "
+        "This will not cancel any orders already open at the exchange.\n\n"
+        "Confirm only if you understand and accept these risks.",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode="HTML",
+    )
+
+
+async def _request_paper_mode_confirmation(message, user_id: int) -> None:
+    if get_open_trades(user_id):
+        await message.reply_text(
+            "🛑 Close or manage your open live positions before switching to paper mode. "
+            "/stop_trade stops new entries but does not close positions."
+        )
+        return
+    keyboard = [[
+        InlineKeyboardButton("Confirm: Switch to Paper", callback_data="paper_mode_confirm"),
+        InlineKeyboardButton("Cancel", callback_data="paper_mode_cancel"),
+    ]]
+    await message.reply_text(
+        "🧪 <b>Switch to paper mode?</b>\n\n"
+        "Standard bot trades will be simulated. DCA, Grid, Smart Orders, and TradingView webhooks "
+        "are blocked rather than simulated. Switching modes does not cancel orders already open "
+        "at your exchange; review and cancel those directly before continuing.",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode="HTML",
+    )
+
+
 async def paper_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if not is_admin(uid) and not has_active_access(uid):
         await update.effective_message.reply_text("🔒 Subscription required. Use /subscribe.")
         return
     s = get_settings(uid)
-    current = bool(s.get("paper_mode", 0))
-    new_mode = 0 if current else 1
-    update_setting(uid, "paper_mode", new_mode)
-    write_audit(uid, "setting_change", {"key": "paper_mode", "old": current, "new": bool(new_mode)})
-    if new_mode:
-        bal = get_paper_balance(uid)
-        start_bal = s.get("paper_start_balance", 1000.0)
-        await update.effective_message.reply_text(
-            f"🧪 <b>Paper Trading ON</b>\n\n"
-            f"Paper balance: <code>${bal:.2f} USDT</code>\n"
-            f"Starting balance: <code>${start_bal:.2f} USDT</code>\n\n"
-            f"All trades will now be <b>simulated</b> — no real orders placed.\n"
-            f"Use /paper_stats to track performance.",
-            parse_mode=ParseMode.HTML
-        )
-    else:
-        await update.effective_message.reply_text(
-            "✅ <b>Paper Trading OFF</b>\n\nLive trading is now active.",
-            parse_mode=ParseMode.HTML
-        )
+    if bool(s.get("paper_mode", 1)):
+        await _request_live_mode_confirmation(update.effective_message, uid)
+        return
+    await _request_paper_mode_confirmation(update.effective_message, uid)
 
 
 async def paper_reset_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):

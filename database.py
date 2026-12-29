@@ -217,14 +217,15 @@ def init_db():
             trade_amount         REAL    DEFAULT 10.0,
             symbol               TEXT    DEFAULT 'BTC/USDT',
             trading_on           INTEGER DEFAULT 0,
-            confirm_trades       INTEGER DEFAULT 0,
+            live_trading_confirmed INTEGER DEFAULT 0,
+            confirm_trades       INTEGER DEFAULT 1,
             trailing_stop        INTEGER DEFAULT 0,
             trailing_stop_pct    REAL    DEFAULT 0.5,
             report_hour          INTEGER DEFAULT 8,
             last_report_date     TEXT    DEFAULT NULL,
             signal_suggestions   INTEGER DEFAULT 1,
             multi_symbols        TEXT    DEFAULT NULL,
-            trade_mode           TEXT    DEFAULT 'auto',
+            trade_mode           TEXT    DEFAULT 'manual',
             trading_kill_switch  INTEGER DEFAULT 0,
             max_total_exposure_usdt REAL DEFAULT 0,
             max_symbol_exposure_usdt REAL DEFAULT 0,
@@ -494,14 +495,15 @@ def init_db():
             "ALTER TABLE users ADD COLUMN mexc_key_saved_at TEXT DEFAULT NULL",
             "ALTER TABLE user_settings ADD COLUMN tp_mode TEXT DEFAULT 'pct'",
             "ALTER TABLE user_settings ADD COLUMN sl_mode TEXT DEFAULT 'pct'",
-            "ALTER TABLE user_settings ADD COLUMN confirm_trades INTEGER DEFAULT 0",
+            "ALTER TABLE user_settings ADD COLUMN live_trading_confirmed INTEGER DEFAULT 0",
+            "ALTER TABLE user_settings ADD COLUMN confirm_trades INTEGER DEFAULT 1",
             "ALTER TABLE user_settings ADD COLUMN trailing_stop INTEGER DEFAULT 0",
             "ALTER TABLE user_settings ADD COLUMN trailing_stop_pct REAL DEFAULT 0.5",
             "ALTER TABLE user_settings ADD COLUMN signal_suggestions INTEGER DEFAULT 1",
             "ALTER TABLE user_settings ADD COLUMN multi_symbols TEXT DEFAULT NULL",
             "ALTER TABLE user_settings ADD COLUMN report_hour INTEGER DEFAULT 8",
             "ALTER TABLE user_settings ADD COLUMN last_report_date TEXT DEFAULT NULL",
-            "ALTER TABLE user_settings ADD COLUMN trade_mode TEXT DEFAULT 'auto'",
+            "ALTER TABLE user_settings ADD COLUMN trade_mode TEXT DEFAULT 'manual'",
             "ALTER TABLE user_settings ADD COLUMN trading_kill_switch INTEGER DEFAULT 0",
             "ALTER TABLE user_settings ADD COLUMN max_total_exposure_usdt REAL DEFAULT 0",
             "ALTER TABLE user_settings ADD COLUMN max_symbol_exposure_usdt REAL DEFAULT 0",
@@ -517,7 +519,7 @@ def init_db():
             "ALTER TABLE user_settings ADD COLUMN arb_alerts INTEGER DEFAULT 1",
             "ALTER TABLE user_settings ADD COLUMN arb_enabled INTEGER DEFAULT 1",
             "ALTER TABLE user_settings ADD COLUMN arb_symbols TEXT DEFAULT NULL",
-            "ALTER TABLE user_settings ADD COLUMN paper_mode INTEGER DEFAULT 0",
+            "ALTER TABLE user_settings ADD COLUMN paper_mode INTEGER DEFAULT 1",
             "ALTER TABLE user_settings ADD COLUMN paper_balance REAL DEFAULT 1000.0",
             "ALTER TABLE user_settings ADD COLUMN paper_start_balance REAL DEFAULT 1000.0",
             "ALTER TABLE users ADD COLUMN webhook_token TEXT",
@@ -691,14 +693,15 @@ _SETTINGS_DEFAULTS = {
     "trade_amount":      10.0,
     "symbol":            "BTC/USDT",
     "trading_on":        0,
-    "confirm_trades":    0,
+    "live_trading_confirmed": 0,
+    "confirm_trades":    1,
     "trailing_stop":     0,
     "trailing_stop_pct": 0.5,
     "report_hour":       8,
     "last_report_date":  None,
     "signal_suggestions":1,
     "multi_symbols":     None,
-    "trade_mode":        "auto",
+    "trade_mode":        "manual",
     "trading_kill_switch": 0,
     "max_total_exposure_usdt": 0.0,
     "max_symbol_exposure_usdt": 0.0,
@@ -708,7 +711,7 @@ _SETTINGS_DEFAULTS = {
     "arb_alerts":        1,    # 1 = background arb scan + auto-alerts ON
     "arb_enabled":       1,    # 1 = arbitrage feature enabled for this user
     "arb_symbols":       None, # JSON list of symbols user wants scanned, None = defaults,
-    "paper_mode":        0,     # 1 = paper trading ON
+    "paper_mode":        1,     # 1 = paper trading ON
     "paper_balance":     1000.0,# current paper USDT balance
     "paper_start_balance":1000.0,# starting paper balance
 }
@@ -720,7 +723,12 @@ def get_settings(user_id: int) -> dict:
         row = conn.execute("SELECT * FROM user_settings WHERE user_id=?", (user_id,)).fetchone()
         if not row:
             # Insert with all defaults — never overwrites existing rows
-            conn.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (user_id,))
+            conn.execute(
+                "INSERT OR IGNORE INTO user_settings "
+                "(user_id, live_trading_confirmed, confirm_trades, trade_mode, paper_mode) "
+                "VALUES (?, 0, 1, 'manual', 1)",
+                (user_id,),
+            )
             conn.commit()
             row = conn.execute("SELECT * FROM user_settings WHERE user_id=?", (user_id,)).fetchone()
     # Return a full dict — existing values take priority, defaults fill in missing columns
@@ -739,6 +747,7 @@ def update_setting(user_id: int, key: str, value):
     allowed = {
         "take_profit", "stop_loss", "tp_mode", "sl_mode",
         "trade_amount", "symbol", "trading_on",
+        "live_trading_confirmed",
         "confirm_trades", "trailing_stop", "trailing_stop_pct",
         "report_hour", "last_report_date",
         "signal_suggestions", "multi_symbols", "trade_mode",

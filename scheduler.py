@@ -13,6 +13,7 @@ import logging
 import time
 import asyncio
 import uuid
+import math
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timedelta
 from telegram.ext import ContextTypes
@@ -362,6 +363,29 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
             pnl_usdt  = float((_amount * _pnl_pct).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
             pnl_pct_r = float((_pnl_pct * 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
             reason    = "Take Profit" if hit_tp else ("Trailing Stop" if trailing else "Stop Loss")
+            try:
+                close_order = _submit_live_exit(exchange, trade, current_price)
+            except Exception as exc:
+                logger.error(
+                    "[EXIT] TP/SL triggered but sell failed uid=%s trade=%s: %s",
+                    user_id, trade["id"], exc, exc_info=True,
+                )
+                if isinstance(exc, AmbiguousOrderSubmission):
+                    failure_text = (
+                        f"⚠️ <b>{reason} triggered, but exit outcome is unknown.</b>\n\n"
+                        f"Check exchange history for client order ID "
+                        f"<code>{exc.client_order_id}</code> before taking further action."
+                    )
+                else:
+                    failure_text = (
+                        f"🚨 <b>{reason} triggered, but the live sell was not confirmed.</b>\n\n"
+                        f"<code>{symbol}</code> remains open in the bot. Check your exchange "
+                        f"orders and balance immediately. The bot will retry monitoring this position."
+                    )
+                await context.bot.send_message(
+                    chat_id=user_id, text=failure_text, parse_mode="HTML"
+                )
+                return
             close_trade(trade["id"], current_price, pnl_usdt, pnl_pct_r)
             log_trade_close(user_id, symbol, reason, entry, current_price, pnl_usdt, pnl_pct_r)
 
@@ -373,7 +397,8 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
                     f"Symbol:  <code>{symbol}</code>\n"
                     f"Entry:   <code>${entry:,.6f}</code>\n"
                     f"Exit:    <code>${current_price:,.6f}</code>\n"
-                    f"PnL:     <code>{'+'if pnl_usdt>=0 else ''}{pnl_usdt:.4f} USDT ({pnl_pct_r:+.2f}%)</code>"
+                    f"PnL:     <code>{'+'if pnl_usdt>=0 else ''}{pnl_usdt:.4f} USDT ({pnl_pct_r:+.2f}%)</code>\n"
+                    f"Exchange order: <code>{close_order.get('id', 'confirmed')}</code>"
                 ),
                 parse_mode="HTML"
             )
@@ -516,7 +541,8 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
             from trading_safety import trade_safety_error
             safety_error = trade_safety_error(
                 settings, [dict(t) for t in get_open_trades(user_id)],
-                symbol, trade_amt
+                symbol, trade_amt,
+                allow_paper=bool(settings.get("paper_mode", 0)),
             )
             if safety_error:
                 logger.warning(
@@ -540,17 +566,9 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
                 )
                 return
 
-            from trading_safety import portfolio_drawdown_error
-            from database import get_full_trade_history
-            try:
-                from exchange import fetch_usdt_balance
-                equity = fetch_usdt_balance(exchange)
-            except Exception:
-                equity = 0.0
-            drawdown_error = portfolio_drawdown_error(
-                settings,
-                [dict(t) for t in get_full_trade_history(user_id, 365)],
-                equity,
+            from trading_safety import live_portfolio_drawdown_error
+            drawdown_error = live_portfolio_drawdown_error(
+                settings, user_id, exchange
             )
             if drawdown_error:
                 await context.bot.send_message(
@@ -593,6 +611,63 @@ async def _process_symbol(context, user_id, exchange, exchange_id, symbol,
                 )
             else:
                 await _execute_buy(context, user_id, exchange, exchange_id, symbol, current_price, trade_amt, signal)
+
+
+def _submit_live_exit(exchange, trade: dict, current_price: float) -> dict:
+    """Submit an idempotent spot exit and require exchange confirmation before closing locally."""
+    entry_price = float(trade["entry_price"])
+    amount = float(trade["amount"])
+    current_price = float(current_price)
+    if (
+            not math.isfinite(entry_price)
+            or not math.isfinite(amount)
+            or not math.isfinite(current_price)
+            or entry_price <= 0
+            or amount <= 0
+            or current_price <= 0
+    ):
+            raise ValueError("open position has an invalid entry, amount, or market price")
+
+    base_quantity = amount / entry_price
+    close_notional = base_quantity * current_price
+    if not math.isfinite(close_notional) or close_notional <= 0:
+            raise ValueError("calculated exit amount is invalid")
+    exit_side = "sell" if trade["side"] == "buy" else "buy"
+    client_order_id = uuid.uuid5(
+            uuid.NAMESPACE_URL, f"duysbot:exit:{trade['id']}"
+    ).hex
+    order = place_market_order(
+            exchange,
+            trade["symbol"],
+            exit_side,
+            close_notional,
+            client_order_id=client_order_id,
+    )
+
+    status = str(order.get("status") or "").lower()
+    filled = order.get("filled")
+    if status not in {"closed", "filled"}:
+            try:
+                is_fully_filled = (
+                    filled is not None
+                    and math.isfinite(float(filled))
+                    and float(filled) >= base_quantity * 0.999
+                )
+            except (TypeError, ValueError):
+                is_fully_filled = False
+            if not is_fully_filled:
+                raise RuntimeError(
+                    f"exchange did not confirm a completed exit order "
+                    f"(order {order.get('id', client_order_id)}, status {status or 'unknown'})"
+                )
+    elif filled is not None and (
+        not math.isfinite(float(filled)) or float(filled) < base_quantity * 0.999
+    ):
+            raise RuntimeError(
+                f"exchange reported a partial exit fill "
+                f"(order {order.get('id', client_order_id)}); manual reconciliation is required"
+            )
+    return order
 
 
 async def _execute_buy(context, user_id, exchange, exchange_id, symbol, price, amount, signal):
@@ -646,6 +721,16 @@ async def _execute_buy(context, user_id, exchange, exchange_id, symbol, price, a
             await context.bot.send_message(
                 chat_id=user_id,
                 text=f"🛑 <b>Trade blocked</b>\n\n{safety_error}",
+                parse_mode="HTML",
+            )
+            return
+
+        from trading_safety import live_portfolio_drawdown_error
+        drawdown_error = live_portfolio_drawdown_error(s, user_id, exchange)
+        if drawdown_error:
+            await context.bot.send_message(
+                chat_id=user_id,
+                text=f"🛑 <b>Trade blocked</b>\n\n{drawdown_error}",
                 parse_mode="HTML",
             )
             return
@@ -1438,6 +1523,16 @@ async def _execute_tv_trade(context, job: dict):
                     parse_mode="HTML",
                 )
                 return
+            from trading_safety import live_portfolio_drawdown_error
+            drawdown_error = live_portfolio_drawdown_error(settings, user_id, exchange)
+            if drawdown_error:
+                log_webhook(user_id, token, str(job), action, symbol, "blocked", drawdown_error)
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text=f"🛑 <b>TradingView trade blocked</b>\n\n{drawdown_error}",
+                    parse_mode="HTML",
+                )
+                return
             order = await asyncio.to_thread(
                 __import__("exchange").place_market_order, exchange, symbol, "buy", amount
             )
@@ -1526,6 +1621,15 @@ async def run_dca_orders(context):
                 plan["exchange_id"],
                 plan["api_key"], plan["api_secret"], plan.get("api_pass", "")
             )
+            from trading_safety import live_portfolio_drawdown_error
+            drawdown_error = live_portfolio_drawdown_error(plan_settings, user_id, exch)
+            if drawdown_error:
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text=f"🛑 <b>DCA blocked</b>\n\n{drawdown_error}",
+                    parse_mode="HTML",
+                )
+                continue
             # Check price ceiling
             if plan["price_ceiling"]:
                 ticker = await asyncio.to_thread(fetch_ticker, exch, plan["symbol"])
@@ -1614,6 +1718,11 @@ async def run_grid_monitor(context):
                 continue
             exch   = get_exchange(grid["exchange_id"], creds["api_key"],
                                   creds["api_secret"], creds.get("api_pass", ""))
+            from trading_safety import live_portfolio_drawdown_error
+            drawdown_error = live_portfolio_drawdown_error(grid_settings, user_id, exch)
+            if drawdown_error:
+                logger.warning("[GRID] Blocking plan %s uid=%s: %s", grid["id"], user_id, drawdown_error)
+                continue
             orders = await asyncio.to_thread(get_grid_orders, grid["id"])
             spacing   = grid["grid_spacing"]
             usdt_per  = grid["total_usdt"] / grid["grid_levels"]
@@ -1697,6 +1806,11 @@ async def run_smart_orders(context):
                 continue
             exch   = get_exchange(order["exchange_id"], creds["api_key"],
                                   creds["api_secret"], creds.get("api_pass", ""))
+            from trading_safety import live_portfolio_drawdown_error
+            drawdown_error = live_portfolio_drawdown_error(order_settings, uid, exch)
+            if drawdown_error:
+                logger.warning("[SMART] Blocking order %s uid=%s: %s", order["id"], uid, drawdown_error)
+                continue
             params = _json.loads(order["params"])
 
             if otype == "twap":

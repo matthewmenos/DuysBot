@@ -33,7 +33,9 @@
     <section class="legal-section">
       <h2>4. Automated and confirmed trading</h2>
       <p>If you enable automatic trading, you authorize the configured bot features to submit eligible orders through your connected exchange API. If you choose confirmation mode, you are responsible for reviewing a proposed trade before confirming it. Settings do not guarantee that an order will be placed, canceled, or closed at a particular price or time.</p>
-      <p>Keep trading disabled until you have reviewed your settings and are comfortable with the permissions and risks. You can use the bot’s controls to stop trading or revoke stored exchange credentials.</p>
+      <p>New accounts start in paper mode. Enabling live trading requires positive user-selected risk, exposure, and drawdown limits and an explicit confirmation. Paper simulation does not cover every tool; tools that cannot simulate their orders are blocked while paper mode is on.</p>
+      <p>Take-profit and stop-loss triggers are monitored by the bot and may be delayed or fail during outages, network interruptions, exchange errors, gaps, or low liquidity. They are not exchange-native guarantees. <code>/stop_trade</code> stops new entries but does not close existing positions; review open orders and balances directly with your exchange.</p>
+      <p>Keep live trading disabled until you have reviewed your settings and are comfortable with the permissions and risks. You can use the bot’s controls to stop trading or revoke stored exchange credentials.</p>
     </section>
     <section class="legal-section">
       <h2>5. Plans and payments</h2>

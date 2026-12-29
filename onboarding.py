@@ -27,7 +27,9 @@ async def start_onboarding(context, user_id: int, first_name: str = ""):
             f"Let's get you set up in <b>4 quick steps</b>.\n\n"
             f"<b>Step 1 of 4 — Connect Your Exchange</b>\n\n"
             f"Which exchange do you trade on?\n"
-            f"(You'll enter your API keys after selecting)"
+            f"(You'll enter your API keys after selecting)\n\n"
+            f"🔒 Create a dedicated key with only the permissions you need. Never enable withdrawals; "
+            f"use IP restrictions where the exchange supports them."
         ),
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode=ParseMode.HTML
@@ -83,8 +85,8 @@ async def onboard_step_tpsl(context, user_id: int):
 async def onboard_step_trade_mode(context, user_id: int):
     """Step 4 — choose trading mode."""
     keyboard = [
-        [InlineKeyboardButton("🤖 Auto Trade  (recommended for beginners)", callback_data="ob_mode_auto")],
-        [InlineKeyboardButton("👆 Manual Trade  (I decide when to buy)",     callback_data="ob_mode_manual")],
+        [InlineKeyboardButton("🤖 Auto Trade  (confirmation required live)", callback_data="ob_mode_auto")],
+        [InlineKeyboardButton("👆 Manual Trade  (you choose each entry)",    callback_data="ob_mode_manual")],
     ]
     await context.bot.send_message(
         chat_id=user_id,
@@ -92,12 +94,11 @@ async def onboard_step_trade_mode(context, user_id: int):
             "✅ Risk profile set!\n\n"
             "<b>Step 4 of 4 — Trading Mode</b>\n\n"
             "<b>🤖 Auto Trade</b>\n"
-            "Bot scans signals every 60s and trades automatically.\n"
-            "Best for hands-off trading.\n\n"
+            "Bot scans signals every 60s. Live orders require your approval.\n\n"
             "<b>👆 Manual Trade</b>\n"
             "Bot arms itself and waits. You tap <b>🟢 Start Now</b> to buy.\n"
-            "TP/SL still close trades automatically.\n"
-            "Best if you want full control."
+            "You choose each entry; bot-managed exits are not guaranteed during outages or poor liquidity.\n\n"
+            "🧪 Paper mode is on by default. Live trading requires you to set risk and loss limits, then confirm the switch in /paper."
         ),
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode=ParseMode.HTML
@@ -114,13 +115,14 @@ async def onboard_done(context, user_id: int):
         chat_id=user_id,
         text=(
             "🎉 <b>You're all set!</b>\n\n"
-            "Your bot is ready to trade.\n\n"
+            "Your bot is ready to practice in paper mode. Live trading remains off until you configure risk limits and explicitly confirm the switch.\n\n"
             "📌 Quick tips:\n"
             "  • Use /dashboard for a full overview\n"
             "  • Use /chart to see the current signal\n"
             "  • Use /health to monitor open trades\n"
-            "  • Use /panic to close everything instantly\n\n"
-            "Tap <b>Start Trading Now</b> to go live! 🚀"
+            "  • Use /stop_trade to stop new entries; it does not close positions\n"
+            "  • Use /panic for emergency close (verify results on your exchange)\n\n"
+            "Tap <b>Start Trading Now</b> to begin paper trading. 🚀"
         ),
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode=ParseMode.HTML
