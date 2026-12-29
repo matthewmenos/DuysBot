@@ -89,6 +89,18 @@
     return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
   }
 
+  function updateSidebarStatus(data) {
+    const status = document.getElementById("sidebar-status");
+    const dot = document.getElementById("sidebar-status-dot");
+    status.textContent = !data.global_trading_allowed_by_environment
+      ? "Environment trading lock is on"
+      : data.global_trading_paused ? "Live entries paused" : "Live-entry gate open";
+    dot.classList.toggle(
+      "is-live",
+      data.global_trading_allowed_by_environment && !data.global_trading_paused,
+    );
+  }
+
   async function loadOverview() {
     const data = await api("/admin/api/overview");
     const s = data.stats;
@@ -123,13 +135,8 @@
     tradingPaused = data.global_trading_paused;
     environmentAllowsTrading = data.global_trading_allowed_by_environment;
     renderTradingGate();
+    updateSidebarStatus(data);
     renderActivity(s.daily_activity);
-    const status = document.getElementById("sidebar-status");
-    const dot = document.getElementById("sidebar-status-dot");
-    status.textContent = !environmentAllowsTrading
-      ? "Environment trading lock is on"
-      : tradingPaused ? "Live entries paused" : "Live-entry gate open";
-    dot.classList.toggle("is-live", environmentAllowsTrading && !tradingPaused);
   }
 
   function renderActivity(activity) {
@@ -361,6 +368,7 @@
     tradingPaused = data.global_trading_paused;
     environmentAllowsTrading = data.global_trading_allowed_by_environment;
     renderTradingGate();
+    updateSidebarStatus(data);
     renderTradeTable("open-trades-table", data.open_trades, false);
     renderTradeTable("recent-trades-table", data.recent_trades, true);
   }
@@ -971,5 +979,10 @@
     });
   }
 
-  runLoad(pageLoaders[page] || (() => Promise.resolve()));
+  runLoad(async () => {
+    if (page !== "overview" && page !== "trading") {
+      updateSidebarStatus(await api("/admin/api/overview"));
+    }
+    await (pageLoaders[page] || (() => Promise.resolve()))();
+  });
 })();

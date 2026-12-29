@@ -118,10 +118,12 @@ h2 { font-size: 25px; letter-spacing: .01em; margin: 0; }
   border: 0;
   border-radius: 9px;
   color: #53625a;
+  display: block;
   font-size: 13px;
   font-weight: 600;
   padding: 11px 12px;
   text-align: left;
+  text-decoration: none;
 }
 .nav-item:hover { background: rgba(255,255,255,.6); color: var(--ink); }
 .nav-item.is-active { background: white; box-shadow: 0 2px 6px rgba(27,56,39,.06); color: var(--green-dark); }
@@ -129,8 +131,6 @@ h2 { font-size: 25px; letter-spacing: .01em; margin: 0; }
 .status-dot { background: #d29b39; border-radius: 50%; height: 8px; width: 8px; }
 .status-dot.is-live { background: #42a16a; box-shadow: 0 0 0 3px rgba(66,161,106,.13); }
 .admin-main { margin: 0 auto; max-width: 1500px; padding: 34px clamp(18px, 3.5vw, 48px) 60px; width: 100%; }
-.admin-section { display: none; }
-.admin-section.is-visible { display: block; }
 .section-heading { align-items: center; display: flex; justify-content: space-between; margin-bottom: 24px; }
 .metric-grid { display: grid; gap: 13px; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 16px; }
 .metric-card, .panel {

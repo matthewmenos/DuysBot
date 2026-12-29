@@ -107,7 +107,7 @@ def test_admin_routes_require_authentication(monkeypatch):
 
 
 def test_authenticated_admin_dashboard_renders_private_shell(admin_client):
-    response = admin_client.get("/admin")
+    response = admin_client.get("/admin/overview")
     client_css = admin_client.get("/static/admin.css")
     client_js = admin_client.get("/static/admin.js")
 
@@ -115,10 +115,41 @@ def test_authenticated_admin_dashboard_renders_private_shell(admin_client):
     assert b"Admin control room" in response.data
     assert b"csrf-token" in response.data
     assert b"/static/admin.js" in response.data
+    assert b'data-admin-page="overview"' in response.data
     assert client_css.status_code == 200
     assert client_js.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
     assert response.headers["X-Frame-Options"] == "DENY"
+
+
+def test_admin_sections_are_independent_pages(admin_client):
+    pages = {
+        "overview": b"PLATFORM SNAPSHOT",
+        "users": b"ACCOUNT MANAGEMENT",
+        "payments": b"REVENUE OPERATIONS",
+        "revenue": b"SUBSCRIPTION OPERATIONS",
+        "trading": b"LIVE OPERATIONS",
+        "risk": b"EXPOSURE MONITORING",
+        "exchanges": b"CREDENTIAL CONNECTIVITY",
+        "support": b"CUSTOMER CARE",
+        "alerts": b"INCIDENT RESPONSE",
+        "system": b"SERVICE STATUS",
+        "audit": b"ACCOUNTABILITY",
+        "broadcast": b"MESSAGING",
+    }
+
+    for slug, heading in pages.items():
+        response = admin_client.get(f"/admin/{slug}")
+        assert response.status_code == 200
+        assert heading in response.data
+        assert f'data-admin-page="{slug}"'.encode() in response.data
+
+
+def test_admin_root_redirects_to_the_overview_page(admin_client):
+    response = admin_client.get("/admin")
+
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/admin/overview")
 
 
 def test_admin_changes_require_csrf_token(admin_client):

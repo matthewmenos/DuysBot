@@ -11,7 +11,8 @@ Routes:
   GET  /dashboard/<token>  - Personal analytics dashboard (24h token)
   GET  /api/analytics/<token> - JSON analytics data for dashboard charts
   GET  /admin/login        - Telegram admin sign-in
-  GET  /admin              - Protected admin control room
+  GET  /admin              - Redirect to the protected admin overview page
+  GET  /admin/<page>        - Independent protected admin pages
   /admin/api/*             - Protected admin data and operations
   GET  /health             - JSON health check
 """
