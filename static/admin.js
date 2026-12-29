@@ -173,17 +173,21 @@
     const state = document.createElement("span");
     state.className = `status-pill${tradingPaused || !environmentAllowsTrading ? " is-paused" : ""}`;
     state.textContent = tradingPaused || !environmentAllowsTrading ? "PAUSED" : "LIVE ENTRIES ALLOWED";
-    overview.replaceChildren(state);
+    if (overview) overview.replaceChildren(state);
 
-    title.textContent = tradingPaused ? "New live entries are paused" : "New live entries are allowed";
-    if (!environmentAllowsTrading) {
-      copy.textContent = "The environment-level GLOBAL_TRADING_ENABLED setting also blocks new live entries.";
-    } else {
-      copy.textContent = "Pausing blocks new live entries; open positions remain open.";
+    if (title) {
+      title.textContent = tradingPaused ? "New live entries are paused" : "New live entries are allowed";
     }
-    button.disabled = !isOperator || (!tradingPaused && !environmentAllowsTrading);
-    button.textContent = tradingPaused ? "Resume live entries" : "Pause new entries";
-    button.dataset.action = tradingPaused ? "resume" : "pause";
+    if (copy) {
+      copy.textContent = !environmentAllowsTrading
+        ? "The environment-level GLOBAL_TRADING_ENABLED setting also blocks new live entries."
+        : "Pausing blocks new live entries; open positions remain open.";
+    }
+    if (button) {
+      button.disabled = !isOperator || (!tradingPaused && !environmentAllowsTrading);
+      button.textContent = tradingPaused ? "Resume live entries" : "Pause new entries";
+      button.dataset.action = tradingPaused ? "resume" : "pause";
+    }
   }
 
   async function loadUsers() {
