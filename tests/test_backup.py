@@ -8,6 +8,7 @@ import backup
 
 def test_backup_aborts_before_pg_dump_when_key_missing(monkeypatch):
     monkeypatch.setattr(backup, "ENCRYPTION_KEY", "")
+    monkeypatch.setattr(backup, "BACKUP_ENCRYPTION_KEY", "")
 
     def unexpected(*args, **kwargs):
         raise AssertionError("pg_dump should not run")

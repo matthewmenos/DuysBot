@@ -14,7 +14,12 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
 from config import ADMIN_IDS
-from database import has_active_access, get_user
+from database import (
+    get_stored_exchanges,
+    get_user,
+    has_active_access,
+    switch_exchange,
+)
 
 
 def esc(text: str) -> str:
@@ -59,15 +64,20 @@ def require_creds(func):
         uid  = update.effective_user.id
         user = get_user(uid)
         if not user or not user.get("api_key") or not user.get("exchange"):
+            stored = get_stored_exchanges(uid)
+            if stored:
+                switch_exchange(uid, stored[0])
+                user = get_user(uid)
             keyboard = [[InlineKeyboardButton("🔑 Connect Exchange", callback_data="set_exchange")]]
-            await update.effective_message.reply_text(
-                "⚙️ <b>No Exchange Connected</b>\n\n"
-                "You haven't connected an exchange yet.\n"
-                "Tap the button below to get started:",
-                reply_markup=InlineKeyboardMarkup(keyboard),
-                parse_mode=ParseMode.HTML
-            )
-            return
+            if not user or not user.get("api_key") or not user.get("exchange"):
+                await update.effective_message.reply_text(
+                    "⚙️ <b>No Exchange Connected</b>\n\n"
+                    "You haven't connected an exchange yet.\n"
+                    "Tap the button below to get started:",
+                    reply_markup=InlineKeyboardMarkup(keyboard),
+                    parse_mode=ParseMode.HTML
+                )
+                return
         return await func(update, context)
     return wrapper
 

@@ -622,6 +622,10 @@ def save_exchange_creds(user_id: int, exchange: str, api_key: str, api_secret: s
     e_sec  = _enc(api_secret)
     e_pass = _enc(api_pass)
     with get_conn() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO users (user_id) VALUES (?)",
+            (int(user_id),),
+        )
         conn.execute("""
             UPDATE users SET exchange=?, api_key=?, api_secret=?, api_pass=?
             WHERE user_id=?
@@ -673,6 +677,10 @@ def switch_exchange(user_id: int, exchange: str) -> bool:
     # plaintext here previously made get_user() return an empty key and broke
     # the "Use saved keys" flow with a bogus "No Exchange Connected" error.
     with get_conn() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO users (user_id) VALUES (?)",
+            (int(user_id),),
+        )
         conn.execute("""
             UPDATE users SET exchange=?, api_key=?, api_secret=?, api_pass=?
             WHERE user_id=?

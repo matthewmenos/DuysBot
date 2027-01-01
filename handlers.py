@@ -2839,7 +2839,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         switch_exchange(uid, exch_id)
         await query.message.reply_text(
             f"✅ Switched to <b>{EXCHANGE_LABELS.get(exch_id, exch_id)}</b> using saved keys.\n\n"
-            f"💡 Run /testexchange to confirm read-only access.",
+            f"💡 Run /testexchange to confirm read-only access. "
+            f"Your active exchange is now selected for commands.",
             parse_mode=ParseMode.HTML
         )
 
