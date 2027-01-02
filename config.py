@@ -195,6 +195,10 @@ ARB_FEE_COINBASE = float(os.getenv("ARB_FEE_COINBASE", "0.006"))
 ARB_FEE_BINGX    = float(os.getenv("ARB_FEE_BINGX",    "0.001"))
 ARB_FEE_GATEIO   = float(os.getenv("ARB_FEE_GATEIO",   "0.002"))
 ARB_FEE_DEFAULT  = float(os.getenv("ARB_FEE_DEFAULT",  "0.001"))
+ARB_MAX_SLIPPAGE_PCT = float(os.getenv("ARB_MAX_SLIPPAGE_PCT", "0.25"))
+ARB_MAX_ORDER_AGE_SECS = float(os.getenv("ARB_MAX_ORDER_AGE_SECS", "5"))
+ARB_MAX_CONCURRENT = int(os.getenv("ARB_MAX_CONCURRENT", "1"))
+ARB_PAPER_DEFAULT_AMOUNT = float(os.getenv("ARB_PAPER_DEFAULT_AMOUNT", "1000"))
 
 # ── Circuit Breaker ───────────────────────────────────────────────────────────
 # Halt ALL new auto-trades for a user if their daily loss exceeds this percent.

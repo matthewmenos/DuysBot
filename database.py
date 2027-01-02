@@ -234,7 +234,16 @@ def init_db():
             max_peak_drawdown_pct REAL DEFAULT 0,
             arb_alerts           INTEGER DEFAULT 1,
             arb_enabled          INTEGER DEFAULT 1,
-            arb_symbols          TEXT    DEFAULT NULL
+            arb_symbols          TEXT    DEFAULT NULL,
+            arb_paper_mode       INTEGER DEFAULT 1,
+            arb_trade_amount_usdt REAL DEFAULT 1000,
+            arb_min_profit_pct   REAL DEFAULT 0.3,
+            arb_max_slippage_pct REAL DEFAULT 0.25,
+            arb_max_notional_usdt REAL DEFAULT 1000,
+            arb_daily_loss_limit_usdt REAL DEFAULT 0,
+            arb_kill_switch      INTEGER DEFAULT 0,
+            arb_max_concurrent   INTEGER DEFAULT 1,
+            arb_live_confirmed   INTEGER DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS admin_user_controls (
@@ -387,6 +396,68 @@ def init_db():
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
 
+        CREATE TABLE IF NOT EXISTS arb_executions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id BIGINT NOT NULL,
+            strategy TEXT NOT NULL,
+            symbol TEXT,
+            mode TEXT NOT NULL,
+            status TEXT NOT NULL,
+            estimated_profit_usdt REAL DEFAULT 0,
+            actual_profit_usdt REAL DEFAULT 0,
+            details TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS arb_alert_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id BIGINT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            strategy TEXT NOT NULL,
+            symbol TEXT,
+            net_profit_pct REAL DEFAULT 0,
+            details TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS arb_transfers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id BIGINT NOT NULL,
+            asset TEXT NOT NULL,
+            network TEXT,
+            source_exchange TEXT NOT NULL,
+            destination_exchange TEXT NOT NULL,
+            amount REAL NOT NULL,
+            status TEXT DEFAULT 'pending',
+            tx_id TEXT,
+            error TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS arb_inventory_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id BIGINT NOT NULL,
+            exchange TEXT NOT NULL,
+            balance_json TEXT NOT NULL,
+            captured_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS arb_exchange_health (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            exchange TEXT NOT NULL,
+            healthy INTEGER DEFAULT 0,
+            latency_ms REAL DEFAULT 0,
+            detail TEXT,
+            tested_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_arb_executions_user_status
+            ON arb_executions(user_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_arb_alert_history_user_fingerprint
+            ON arb_alert_history(user_id, fingerprint, created_at);
+
         CREATE TABLE IF NOT EXISTS webdash_tokens (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id    BIGINT,
@@ -519,6 +590,15 @@ def init_db():
             "ALTER TABLE user_settings ADD COLUMN arb_alerts INTEGER DEFAULT 1",
             "ALTER TABLE user_settings ADD COLUMN arb_enabled INTEGER DEFAULT 1",
             "ALTER TABLE user_settings ADD COLUMN arb_symbols TEXT DEFAULT NULL",
+            "ALTER TABLE user_settings ADD COLUMN arb_paper_mode INTEGER DEFAULT 1",
+            "ALTER TABLE user_settings ADD COLUMN arb_trade_amount_usdt REAL DEFAULT 1000",
+            "ALTER TABLE user_settings ADD COLUMN arb_min_profit_pct REAL DEFAULT 0.3",
+            "ALTER TABLE user_settings ADD COLUMN arb_max_slippage_pct REAL DEFAULT 0.25",
+            "ALTER TABLE user_settings ADD COLUMN arb_max_notional_usdt REAL DEFAULT 1000",
+            "ALTER TABLE user_settings ADD COLUMN arb_daily_loss_limit_usdt REAL DEFAULT 0",
+            "ALTER TABLE user_settings ADD COLUMN arb_kill_switch INTEGER DEFAULT 0",
+            "ALTER TABLE user_settings ADD COLUMN arb_max_concurrent INTEGER DEFAULT 1",
+            "ALTER TABLE user_settings ADD COLUMN arb_live_confirmed INTEGER DEFAULT 0",
             "ALTER TABLE user_settings ADD COLUMN paper_mode INTEGER DEFAULT 1",
             "ALTER TABLE user_settings ADD COLUMN paper_balance REAL DEFAULT 1000.0",
             "ALTER TABLE user_settings ADD COLUMN paper_start_balance REAL DEFAULT 1000.0",
@@ -719,6 +799,15 @@ _SETTINGS_DEFAULTS = {
     "arb_alerts":        1,    # 1 = background arb scan + auto-alerts ON
     "arb_enabled":       1,    # 1 = arbitrage feature enabled for this user
     "arb_symbols":       None, # JSON list of symbols user wants scanned, None = defaults,
+    "arb_paper_mode":    1,
+    "arb_trade_amount_usdt": 1000.0,
+    "arb_min_profit_pct": 0.3,
+    "arb_max_slippage_pct": 0.25,
+    "arb_max_notional_usdt": 1000.0,
+    "arb_daily_loss_limit_usdt": 0.0,
+    "arb_kill_switch":   0,
+    "arb_max_concurrent": 1,
+    "arb_live_confirmed": 0,
     "paper_mode":        1,     # 1 = paper trading ON
     "paper_balance":     1000.0,# current paper USDT balance
     "paper_start_balance":1000.0,# starting paper balance
@@ -760,6 +849,10 @@ def update_setting(user_id: int, key: str, value):
         "report_hour", "last_report_date",
         "signal_suggestions", "multi_symbols", "trade_mode",
         "arb_alerts", "arb_enabled", "arb_symbols",
+        "arb_paper_mode", "arb_trade_amount_usdt", "arb_min_profit_pct",
+        "arb_max_slippage_pct", "arb_max_notional_usdt",
+        "arb_daily_loss_limit_usdt", "arb_kill_switch",
+        "arb_max_concurrent", "arb_live_confirmed",
         "paper_mode", "paper_balance", "paper_start_balance",
         "trading_kill_switch", "max_total_exposure_usdt",
         "max_symbol_exposure_usdt",
@@ -796,6 +889,24 @@ def update_setting(user_id: int, key: str, value):
         v = float(value)
         if not (0.0 <= v <= 100.0):
             raise ValueError(f"{key} must be between 0 and 100, got {v}")
+        value = v
+    elif key in {
+        "arb_trade_amount_usdt", "arb_max_notional_usdt",
+        "arb_daily_loss_limit_usdt",
+    }:
+        v = float(value)
+        if not (1.0 <= v <= 100_000_000.0) and v != 0.0:
+            raise ValueError(f"{key} must be between 0 and 100000000")
+        value = v
+    elif key in {"arb_min_profit_pct", "arb_max_slippage_pct"}:
+        v = float(value)
+        if not (0.0 <= v <= 100.0):
+            raise ValueError(f"{key} must be between 0 and 100")
+        value = v
+    elif key == "arb_max_concurrent":
+        v = int(value)
+        if not (1 <= v <= 50):
+            raise ValueError("arb_max_concurrent must be between 1 and 50")
         value = v
     elif key == "trailing_stop_pct":
         v = float(value)
@@ -2614,6 +2725,135 @@ def get_audit_log(user_id: int = None, limit: int = 20) -> list:
                 SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?
             """, (limit,)).fetchall()
     return [dict(r) for r in rows]
+
+
+def record_arb_execution(
+    user_id: int,
+    strategy: str,
+    symbol: str,
+    mode: str,
+    status: str,
+    estimated_profit_usdt: float = 0.0,
+    actual_profit_usdt: float = 0.0,
+    details: dict | None = None,
+) -> int:
+    with get_conn() as conn:
+        row = conn.execute("""
+            INSERT INTO arb_executions (
+                user_id, strategy, symbol, mode, status,
+                estimated_profit_usdt, actual_profit_usdt, details
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id
+        """, (
+            int(user_id), str(strategy), str(symbol), str(mode), str(status),
+            float(estimated_profit_usdt), float(actual_profit_usdt),
+            json.dumps(details or {}, default=str),
+        )).fetchone()
+    return int(row["id"])
+
+
+def update_arb_execution(execution_id: int, status: str, actual_profit_usdt: float = 0.0,
+                         details: dict | None = None) -> None:
+    with get_conn() as conn:
+        conn.execute("""
+            UPDATE arb_executions
+            SET status=?, actual_profit_usdt=?, details=?, updated_at=CURRENT_TIMESTAMP
+            WHERE id=?
+        """, (
+            str(status), float(actual_profit_usdt),
+            json.dumps(details or {}, default=str), int(execution_id),
+        ))
+
+
+def get_arb_executions(user_id: int, limit: int = 20) -> list:
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT * FROM arb_executions
+            WHERE user_id=? ORDER BY created_at DESC LIMIT ?
+        """, (int(user_id), max(1, min(int(limit), 100)))).fetchall()
+    return [dict(row) for row in rows]
+
+
+def record_arb_alert(user_id: int, fingerprint: str, strategy: str, symbol: str,
+                     net_profit_pct: float, details: dict | None = None) -> int:
+    with get_conn() as conn:
+        row = conn.execute("""
+            INSERT INTO arb_alert_history (
+                user_id, fingerprint, strategy, symbol, net_profit_pct, details
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            RETURNING id
+        """, (
+            int(user_id), str(fingerprint), str(strategy), str(symbol),
+            float(net_profit_pct), json.dumps(details or {}, default=str),
+        )).fetchone()
+    return int(row["id"])
+
+
+def has_recent_arb_alert(user_id: int, fingerprint: str, cooldown_seconds: int) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("""
+            SELECT 1 FROM arb_alert_history
+            WHERE user_id=? AND fingerprint=? AND
+                  created_at >= CURRENT_TIMESTAMP - (? * INTERVAL '1 second')
+            LIMIT 1
+        """, (int(user_id), str(fingerprint), int(cooldown_seconds))).fetchone()
+    return bool(row)
+
+
+def record_arb_transfer(
+    user_id: int, asset: str, network: str, source_exchange: str,
+    destination_exchange: str, amount: float, status: str = "pending",
+    tx_id: str = "", error: str = "",
+) -> int:
+    with get_conn() as conn:
+        row = conn.execute("""
+            INSERT INTO arb_transfers (
+                user_id, asset, network, source_exchange, destination_exchange,
+                amount, status, tx_id, error
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id
+        """, (
+            int(user_id), str(asset), str(network or ""),
+            str(source_exchange), str(destination_exchange), float(amount),
+            str(status), str(tx_id or ""), str(error or ""),
+        )).fetchone()
+    return int(row["id"])
+
+
+def update_arb_transfer(transfer_id: int, status: str, tx_id: str = "", error: str = "") -> None:
+    with get_conn() as conn:
+        conn.execute("""
+            UPDATE arb_transfers
+            SET status=?, tx_id=?, error=?, updated_at=CURRENT_TIMESTAMP
+            WHERE id=?
+        """, (str(status), str(tx_id or ""), str(error or ""), int(transfer_id)))
+
+
+def get_arb_transfers(user_id: int, limit: int = 20) -> list:
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT * FROM arb_transfers
+            WHERE user_id=? ORDER BY created_at DESC LIMIT ?
+        """, (int(user_id), max(1, min(int(limit), 100)))).fetchall()
+    return [dict(row) for row in rows]
+
+
+def record_arb_inventory(user_id: int, exchange: str, balance: dict) -> int:
+    with get_conn() as conn:
+        row = conn.execute("""
+            INSERT INTO arb_inventory_snapshots (user_id, exchange, balance_json)
+            VALUES (?, ?, ?) RETURNING id
+        """, (int(user_id), str(exchange), json.dumps(balance, default=str))).fetchone()
+    return int(row["id"])
+
+
+def record_arb_exchange_health(exchange: str, healthy: bool, latency_ms: float,
+                               detail: str = "") -> None:
+    with get_conn() as conn:
+        conn.execute("""
+            INSERT INTO arb_exchange_health (exchange, healthy, latency_ms, detail)
+            VALUES (?, ?, ?, ?)
+        """, (str(exchange), int(bool(healthy)), float(latency_ms), str(detail or "")[:1000]))
 
 
 def write_admin_audit(admin_id: int, event_type: str, details: dict) -> None:

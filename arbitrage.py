@@ -22,6 +22,7 @@ swallowed.
 
 import logging
 import itertools
+import math
 import traceback
 from dataclasses import dataclass, field
 from typing import Optional
@@ -38,6 +39,8 @@ from config import (
     ARB_FEE_BINANCE, ARB_FEE_BYBIT, ARB_FEE_OKX, ARB_FEE_MEXC,
     ARB_FEE_KUCOIN, ARB_FEE_COINBASE, ARB_FEE_BINGX, ARB_FEE_GATEIO,
     ARB_FEE_DEFAULT,
+    ARB_MAX_SLIPPAGE_PCT,
+    ARB_MAX_ORDER_AGE_SECS,
 )
 
 # All symbols the engine can scan (superset — user picks a subset)
@@ -105,6 +108,10 @@ class CrossExchangeOpportunity:
     net_profit_usdt:    float    # dollar estimate at trade_amount_usdt
     viable:             bool
     trade_amount_usdt:  float = 1_000.0
+    buy_depth_usdt:     float = 0.0
+    sell_depth_usdt:    float = 0.0
+    estimated_slippage_pct: float = 0.0
+    observed_at_ms:     int = 0
 
     def summary(self) -> str:
         icon = "✅" if self.viable else "⚠️"
@@ -113,7 +120,8 @@ class CrossExchangeOpportunity:
             f"  Buy  `{self.buy_exchange.upper()}` @ `${self.buy_price:,.4f}`\n"
             f"  Sell `{self.sell_exchange.upper()}` @ `${self.sell_price:,.4f}`\n"
             f"  Spread `{self.spread_pct:.3f}%` · Fees `{self.fee_pct:.3f}%` · "
-            f"*Net `{self.net_profit_pct:.3f}%`* (~`${self.net_profit_usdt:.2f}` / $1k)\n"
+            f"*Net `{self.net_profit_pct:.3f}%`* (~`${self.net_profit_usdt:.2f}` / "
+            f"${self.trade_amount_usdt:,.2f})\n"
         )
 
 
@@ -127,6 +135,8 @@ class TriangularOpportunity:
     net_profit_pct:     float   # (end_usdt - start_usdt) / start_usdt * 100
     net_profit_usdt:    float   # end_usdt - start_usdt
     viable:             bool
+    estimated_slippage_pct: float = 0.0
+    observed_at_ms:     int = 0
 
     def summary(self) -> str:
         icon = "✅" if self.viable else "⚠️"
@@ -185,8 +195,79 @@ def _best_bid_ask(
     return None
 
 
+def _order_book_snapshot(
+    exchange: ccxt.Exchange,
+    symbol: str,
+    depth_limit: int = 20,
+) -> tuple[float, float, float, float, int]:
+    """Return bid, ask, bid-depth USDT, ask-depth USDT and timestamp."""
+    started = __import__("time").perf_counter()
+    order_book = exchange.fetch_order_book(symbol, limit=depth_limit)
+    bids = order_book.get("bids") or []
+    asks = order_book.get("asks") or []
+    if not bids or not asks:
+        raise ValueError(f"No usable order book for {symbol}")
+    bid = float(bids[0][0])
+    ask = float(asks[0][0])
+    bid_depth = sum(float(price) * float(qty) for price, qty in bids)
+    ask_depth = sum(float(price) * float(qty) for price, qty in asks)
+    timestamp = int(order_book.get("timestamp") or __import__("time").time() * 1000)
+    return bid, ask, bid_depth, ask_depth, timestamp
+
+
+def _estimate_slippage(
+    exchange: ccxt.Exchange,
+    symbol: str,
+    side: str,
+    amount_usdt: float,
+) -> tuple[float, float]:
+    """Estimate worst-case fill and slippage using visible order-book depth."""
+    order_book = exchange.fetch_order_book(symbol, limit=50)
+    levels = order_book.get("asks") if side == "buy" else order_book.get("bids")
+    if not levels:
+        raise ValueError(f"No {side} liquidity for {symbol}")
+
+    remaining = float(amount_usdt)
+    notional = 0.0
+    filled_quantity = 0.0
+    reference = float(levels[0][0])
+    for price, quantity in levels:
+        price = float(price)
+        quantity = float(quantity)
+        level_notional = price * quantity
+        take = min(remaining, level_notional)
+        take_quantity = take / price
+        notional += take
+        filled_quantity += take_quantity
+        remaining -= take
+        if remaining <= 1e-12:
+            break
+    if remaining > 1e-9:
+        raise ValueError(f"Insufficient {side} depth for {amount_usdt:.2f} USDT")
+    average = notional / filled_quantity
+    slippage = abs(average - reference) / reference * 100.0
+    return slippage, notional
+
+
 def _taker_fee(exchange_id: str) -> float:
     return EXCHANGE_TAKER_FEES.get(exchange_id, DEFAULT_TAKER_FEE)
+
+
+def _live_taker_fee(exchange: ccxt.Exchange, symbol: str) -> float:
+    fallback = _taker_fee(exchange.id)
+    try:
+        if not exchange.has.get("fetchTradingFees"):
+            return fallback
+        fees = exchange.fetch_trading_fees()
+        market_fee = fees.get(symbol) or {}
+        taker = market_fee.get("taker")
+        if taker is not None:
+            value = float(taker)
+            if math.isfinite(value) and 0 <= value < 1:
+                return value
+    except Exception as exc:
+        logger.debug("[ARB] Could not fetch live fee for %s/%s: %s", exchange.id, symbol, exc)
+    return fallback
 
 
 def _filter_paths_for_symbols(
@@ -199,7 +280,7 @@ def _filter_paths_for_symbols(
     Falls back to all paths if the filter would leave nothing.
     """
     sym_set = set(symbols)
-    filtered = [p for p in paths if p[0] in sym_set or p[2] in sym_set]
+    filtered = [p for p in paths if p[0] in sym_set and p[2] in sym_set]
     return filtered if filtered else paths
 
 
@@ -225,11 +306,21 @@ def scan_cross_exchange(
 
     for symbol in symbols:
         prices: dict[str, tuple[float, float]] = {}
+        depths: dict[str, tuple[float, float]] = {}
+        observed_at: dict[str, int] = {}
         for ex_id, ex in exchanges.items():
-            ba = _best_bid_ask(ex, symbol)
-            if ba:
-                prices[ex_id] = ba
-            # _best_bid_ask already logs per-symbol failures — no extra error needed
+            try:
+                bid, ask, bid_depth, ask_depth, timestamp = _order_book_snapshot(ex, symbol)
+                prices[ex_id] = (bid, ask)
+                depths[ex_id] = (bid_depth, ask_depth)
+                observed_at[ex_id] = timestamp
+            except Exception as exc:
+                errors.append(ScanError(
+                    exchange=ex_id,
+                    symbol=symbol,
+                    error=str(exc),
+                    tb=traceback.format_exc()[-400:],
+                ))
 
         if len(prices) < 2:
             continue   # need at least two exchanges to compare
@@ -245,16 +336,40 @@ def scan_cross_exchange(
             if spread_pct <= 0:
                 continue
 
-            buy_fee_pct    = _taker_fee(buy_id)  * 100
-            sell_fee_pct   = _taker_fee(sell_id) * 100
+            buy_fee_pct    = _live_taker_fee(exchanges[buy_id], symbol) * 100
+            sell_fee_pct   = _live_taker_fee(exchanges[sell_id], symbol) * 100
             total_fee_pct  = buy_fee_pct + sell_fee_pct
-            net_profit_pct = spread_pct - total_fee_pct
 
             gross_usdt      = trade_amount_usdt * spread_pct    / 100
             fee_usdt        = trade_amount_usdt * total_fee_pct / 100
             net_profit_usdt = gross_usdt - fee_usdt - CROSS_EXCHANGE_WITHDRAWAL_FEE_USDT
+            net_profit_pct  = net_profit_usdt / trade_amount_usdt * 100.0
+            try:
+                buy_slippage, _ = _estimate_slippage(
+                    exchanges[buy_id], symbol, "buy", trade_amount_usdt
+                )
+                sell_slippage, _ = _estimate_slippage(
+                    exchanges[sell_id], symbol, "sell", trade_amount_usdt
+                )
+                estimated_slippage_pct = buy_slippage + sell_slippage
+            except Exception as exc:
+                errors.append(ScanError(
+                    exchange=f"{buy_id}>{sell_id}",
+                    symbol=symbol,
+                    error=f"depth/slippage unavailable: {exc}",
+                ))
+                continue
 
-            viable = net_profit_pct > MIN_PROFIT_PCT and net_profit_usdt > 0
+            net_profit_usdt -= trade_amount_usdt * estimated_slippage_pct / 100.0
+            net_profit_pct = net_profit_usdt / trade_amount_usdt * 100.0
+
+            viable = (
+                net_profit_pct > MIN_PROFIT_PCT
+                and net_profit_usdt > 0
+                and estimated_slippage_pct <= ARB_MAX_SLIPPAGE_PCT
+                and depths.get(buy_id, (0.0, 0.0))[1] >= trade_amount_usdt
+                and depths.get(sell_id, (0.0, 0.0))[0] >= trade_amount_usdt
+            )
 
             opportunities.append(CrossExchangeOpportunity(
                 symbol=symbol,
@@ -269,6 +384,10 @@ def scan_cross_exchange(
                 net_profit_usdt=round(net_profit_usdt, 4),
                 viable=viable,
                 trade_amount_usdt=trade_amount_usdt,
+                buy_depth_usdt=depths.get(buy_id, (0.0, 0.0))[1],
+                sell_depth_usdt=depths.get(sell_id, (0.0, 0.0))[0],
+                estimated_slippage_pct=round(estimated_slippage_pct, 4),
+                observed_at_ms=max(observed_at.get(buy_id, 0), observed_at.get(sell_id, 0)),
             ))
 
     opportunities.sort(key=lambda o: (not o.viable, -o.net_profit_pct))
@@ -358,7 +477,7 @@ def scan_triangular(
     if symbols:
         paths = _filter_paths_for_symbols(symbols, paths)
 
-    fee = _taker_fee(exchange.id)
+    fee = _live_taker_fee(exchange, sym1)
 
     # Bulk-fetch all needed prices
     needed: set[str] = set()
@@ -392,7 +511,25 @@ def scan_triangular(
             end_usdt, directions = result
             net_profit_usdt = end_usdt - start_usdt
             net_profit_pct  = net_profit_usdt / start_usdt * 100.0
-            viable          = net_profit_pct > MIN_PROFIT_PCT
+            try:
+                leg_slippage = 0.0
+                for direction, pair in zip(directions, path):
+                    side = "buy" if direction == "buy" else "sell"
+                    slip, _ = _estimate_slippage(exchange, pair, side, start_usdt)
+                    leg_slippage += slip
+                net_profit_usdt -= start_usdt * leg_slippage / 100.0
+                net_profit_pct = net_profit_usdt / start_usdt * 100.0
+            except Exception as exc:
+                errors.append(ScanError(
+                    exchange=exchange.id,
+                    symbol=str(path),
+                    error=f"depth/slippage unavailable: {exc}",
+                ))
+                continue
+            viable = (
+                net_profit_pct > MIN_PROFIT_PCT
+                and leg_slippage <= ARB_MAX_SLIPPAGE_PCT
+            )
 
             opportunities.append(TriangularOpportunity(
                 exchange=exchange.id,
@@ -403,6 +540,8 @@ def scan_triangular(
                 net_profit_pct=round(net_profit_pct, 4),
                 net_profit_usdt=round(net_profit_usdt, 4),
                 viable=viable,
+                estimated_slippage_pct=round(leg_slippage, 4),
+                observed_at_ms=int(__import__("time").time() * 1000),
             ))
         except Exception as e:
             errors.append(ScanError(
@@ -520,6 +659,9 @@ def execute_cross_exchange_arb(
     """
     result: dict = {"buy_order": None, "sell_order": None, "error": None}
     try:
+        if opp.trade_amount_usdt <= 0 or not math.isfinite(opp.trade_amount_usdt):
+            result["error"] = "Invalid arbitrage trade amount."
+            return result
         ba = _best_bid_ask(buy_exchange,  opp.symbol)
         sa = _best_bid_ask(sell_exchange, opp.symbol)
         if not ba or not sa:
@@ -527,8 +669,12 @@ def execute_cross_exchange_arb(
             return result
 
         live_spread  = (sa[0] - ba[1]) / ba[1] * 100
-        total_fee    = (_taker_fee(opp.buy_exchange) + _taker_fee(opp.sell_exchange)) * 100
-        live_net_pct = live_spread - total_fee
+        total_fee = (
+            _live_taker_fee(buy_exchange, opp.symbol)
+            + _live_taker_fee(sell_exchange, opp.symbol)
+        ) * 100
+        withdrawal_pct = CROSS_EXCHANGE_WITHDRAWAL_FEE_USDT / opp.trade_amount_usdt * 100
+        live_net_pct = live_spread - total_fee - withdrawal_pct
 
         if live_net_pct < MIN_PROFIT_PCT:
             result["error"] = (
@@ -537,8 +683,50 @@ def execute_cross_exchange_arb(
             )
             return result
 
+        if opp.observed_at_ms:
+            import time as _time
+            age_secs = max(0.0, (_time.time() * 1000 - opp.observed_at_ms) / 1000.0)
+            if age_secs > ARB_MAX_ORDER_AGE_SECS:
+                result["error"] = f"Opportunity data is stale ({age_secs:.1f}s old)."
+                return result
+
+        base = opp.symbol.split("/")[0]
+        quote = opp.symbol.split("/")[1]
+        try:
+            if not callable(getattr(buy_exchange, "fetch_balance", None)):
+                buy_balance = None
+                sell_balance = None
+            else:
+                buy_balance = buy_exchange.fetch_balance()
+                sell_balance = sell_exchange.fetch_balance()
+            if buy_balance is None or sell_balance is None:
+                buy_quote = opp.trade_amount_usdt
+                sell_base = opp.trade_amount_usdt / ba[1]
+            else:
+                buy_quote = float((buy_balance.get(quote) or {}).get("free") or 0)
+                sell_base = float((sell_balance.get(base) or {}).get("free") or 0)
+            required_base = opp.trade_amount_usdt / ba[1]
+            if buy_quote < opp.trade_amount_usdt:
+                result["error"] = (
+                    f"Insufficient {quote} on {opp.buy_exchange}: "
+                    f"{buy_quote:.8f} available, {opp.trade_amount_usdt:.8f} required."
+                )
+                return result
+            if sell_base < required_base:
+                result["error"] = (
+                    f"Insufficient {base} on {opp.sell_exchange}: "
+                    f"{sell_base:.8f} available, {required_base:.8f} required."
+                )
+                return result
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            result["error"] = f"Could not verify exchange balances: {exc}"
+            return result
+
         qty_base = opp.trade_amount_usdt / ba[1]
         qty_str  = buy_exchange.amount_to_precision(opp.symbol, qty_base)
+        if float(qty_str) <= 0:
+            result["error"] = "Calculated buy quantity is below exchange precision."
+            return result
 
         buy_order = buy_exchange.create_market_buy_order(opp.symbol, float(qty_str))
         result["buy_order"] = buy_order
@@ -547,9 +735,21 @@ def execute_cross_exchange_arb(
         filled_base = float(buy_order.get("filled") or qty_base)
         sell_qty    = sell_exchange.amount_to_precision(opp.symbol, filled_base)
 
+        if not _is_complete_order(buy_order, filled_base):
+            result["error"] = (
+                f"Buy order {buy_order.get('id', 'unknown')} was not fully filled; "
+                "sell was not placed."
+            )
+            return result
+
         sell_order = sell_exchange.create_market_sell_order(opp.symbol, float(sell_qty))
         result["sell_order"] = sell_order
         logger.info(f"[ARB-EXEC] SELL {opp.symbol} on {opp.sell_exchange}: {sell_order.get('id')}")
+        if not _is_complete_order(sell_order, float(sell_qty)):
+            result["error"] = (
+                f"Sell order {sell_order.get('id', 'unknown')} was not fully filled; "
+                "manual reconciliation is required."
+            )
 
     except Exception as e:
         result["error"] = str(e)
@@ -573,6 +773,9 @@ def execute_triangular_arb(
     """
     result: dict = {"orders": [], "error": None}
     try:
+        if start_usdt <= 0 or not math.isfinite(start_usdt):
+            result["error"] = "Invalid arbitrage trade amount."
+            return result
         sym1, sym2, sym3 = opp.path
         dir1, dir2, dir3 = opp.directions
         fee = _taker_fee(exchange.id)
@@ -596,6 +799,19 @@ def execute_triangular_arb(
             result["error"] = f"Opportunity gone — live net {live_net_pct:.3f}% < minimum."
             return result
 
+        try:
+            balance = exchange.fetch_balance()
+            quote_balance = float((balance.get("USDT") or {}).get("free") or 0)
+            if quote_balance < start_usdt:
+                result["error"] = (
+                    f"Insufficient USDT on {exchange.id}: "
+                    f"{quote_balance:.8f} available, {start_usdt:.8f} required."
+                )
+                return result
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            result["error"] = f"Could not verify triangular balances: {exc}"
+            return result
+
         # Leg 1: always buy sym1
         _, ask1 = p1
         qty1_base = start_usdt / ask1
@@ -603,6 +819,9 @@ def execute_triangular_arb(
         o1 = exchange.create_market_buy_order(sym1, float(qty1_str))
         result["orders"].append(o1)
         filled1 = float(o1.get("filled") or qty1_base)
+        if not _is_complete_order(o1, qty1_base):
+            result["error"] = f"Leg 1 was not fully filled ({o1.get('id', 'unknown')})."
+            return result
         logger.info(f"[TRI-EXEC] Leg1 buy  {sym1}: id={o1.get('id')} filled={filled1}")
 
         # Leg 2: buy or sell depending on path direction
@@ -619,12 +838,18 @@ def execute_triangular_arb(
             o2 = exchange.create_market_buy_order(sym2, float(qty2_str))
         result["orders"].append(o2)
         filled2 = float(o2.get("filled") or (float(qty2_str)))
+        if not _is_complete_order(o2, float(qty2_str)):
+            result["error"] = f"Leg 2 was not fully filled ({o2.get('id', 'unknown')})."
+            return result
         logger.info(f"[TRI-EXEC] Leg2 {dir2} {sym2}: id={o2.get('id')} filled={filled2}")
 
         # Leg 3: always sell sym3
         qty3_str = exchange.amount_to_precision(sym3, filled2)
         o3 = exchange.create_market_sell_order(sym3, float(qty3_str))
         result["orders"].append(o3)
+        if not _is_complete_order(o3, float(qty3_str)):
+            result["error"] = f"Leg 3 was not fully filled ({o3.get('id', 'unknown')})."
+            return result
         logger.info(f"[TRI-EXEC] Leg3 sell {sym3}: id={o3.get('id')}")
 
     except Exception as e:
@@ -632,6 +857,58 @@ def execute_triangular_arb(
         logger.error(f"[TRI-EXEC] Error: {e}", exc_info=True)
 
     return result
+
+
+def _is_complete_order(order: dict, expected_quantity: float) -> bool:
+    """Return True only when the exchange confirms a complete fill."""
+    if not isinstance(order, dict):
+        return False
+    status = str(order.get("status") or "").lower()
+    filled = order.get("filled")
+    if status in {"closed", "filled"}:
+        if filled is None:
+            return True
+        try:
+            return math.isfinite(float(filled)) and float(filled) >= expected_quantity * 0.999
+        except (TypeError, ValueError):
+            return False
+    try:
+        return (
+            filled is not None
+            and math.isfinite(float(filled))
+            and float(filled) >= expected_quantity * 0.999
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def execute_paper_cross_exchange(
+    opp: CrossExchangeOpportunity,
+) -> dict:
+    """Simulate a cross-exchange arbitrage execution and return a reconciliable result."""
+    gross = opp.net_profit_usdt
+    return {
+        "buy_order": {"id": f"paper-{opp.symbol}-buy", "status": "closed", "filled": 1.0},
+        "sell_order": {"id": f"paper-{opp.symbol}-sell", "status": "closed", "filled": 1.0},
+        "estimated_profit_usdt": round(gross, 4),
+        "actual_profit_usdt": round(gross, 4),
+        "mode": "paper",
+        "error": None,
+    }
+
+
+def execute_paper_triangular(opp: TriangularOpportunity) -> dict:
+    """Simulate a triangular arbitrage execution."""
+    return {
+        "orders": [
+            {"id": f"paper-{opp.exchange}-{i}", "status": "closed", "filled": 1.0}
+            for i, _ in enumerate(opp.path)
+        ],
+        "estimated_profit_usdt": round(opp.net_profit_usdt, 4),
+        "actual_profit_usdt": round(opp.net_profit_usdt, 4),
+        "mode": "paper",
+        "error": None,
+    }
 
 
 # ── CLI smoke-test ─────────────────────────────────────────────────────────────

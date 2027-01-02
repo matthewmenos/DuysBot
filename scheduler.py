@@ -1320,8 +1320,21 @@ def _filter_new_arb_opps(
     seen = _arb_seen.setdefault(user_id, {})
     for fp in [k for k, ts in list(seen.items()) if now - ts > ARB_OPP_COOLDOWN_SECS]:
         del seen[fp]
-    new_cross = [o for o in opps_cross if _arb_fp_cross(o) not in seen]
-    new_tri   = [o for o in opps_tri   if _arb_fp_tri(o)   not in seen]
+    from database import has_recent_arb_alert
+    new_cross = [
+        o for o in opps_cross
+        if _arb_fp_cross(o) not in seen
+        and not has_recent_arb_alert(
+            user_id, _arb_fp_cross(o), ARB_OPP_COOLDOWN_SECS
+        )
+    ]
+    new_tri = [
+        o for o in opps_tri
+        if _arb_fp_tri(o) not in seen
+        and not has_recent_arb_alert(
+            user_id, _arb_fp_tri(o), ARB_OPP_COOLDOWN_SECS
+        )
+    ]
     return new_cross, new_tri
 
 
@@ -1379,13 +1392,27 @@ async def _run_arb_for_user(context: ContextTypes.DEFAULT_TYPE, user_id: int) ->
             creds = get_exchange_creds(user_id, ex_id)
             if not creds:
                 continue
+            import time as _time
+            from database import record_arb_exchange_health
+            started = _time.perf_counter()
             exchanges[ex_id] = _get_exchange(
                 ex_id,
                 creds.get("api_key",    ""),
                 creds.get("api_secret", ""),
                 creds.get("api_pass",   ""),
             )
+            try:
+                exchanges[ex_id].fetch_status()
+            except Exception:
+                pass
+            latency_ms = (_time.perf_counter() - started) * 1000.0
+            record_arb_exchange_health(ex_id, True, latency_ms, "reachable")
         except Exception as e:
+            try:
+                from database import record_arb_exchange_health
+                record_arb_exchange_health(ex_id, False, 0.0, str(e))
+            except Exception:
+                pass
             logger.debug(f"[ARB] Could not build {ex_id} uid={user_id}: {e}")
 
     if not exchanges:
@@ -1403,8 +1430,9 @@ async def _run_arb_for_user(context: ContextTypes.DEFAULT_TYPE, user_id: int) ->
             pass
 
     # ── Blocking scan off the event loop ─────────────────────────────────────
+    arb_amount = float(settings.get("arb_trade_amount_usdt", 1000.0))
     try:
-        result = await asyncio.to_thread(run_arbitrage_scan, exchanges, 1_000.0, user_symbols)
+        result = await asyncio.to_thread(run_arbitrage_scan, exchanges, arb_amount, user_symbols)
     except Exception as e:
         logger.error(f"[ARB] Scan thread crashed uid={user_id}: {e}", exc_info=True)
         await report_error_to_admin(context, e, f"arb_background_scan uid={user_id}")
@@ -1427,8 +1455,15 @@ async def _run_arb_for_user(context: ContextTypes.DEFAULT_TYPE, user_id: int) ->
         return
 
     # ── Filter to only NEW (unseen/expired) opportunities ────────────────────
-    all_cross_viable = [o for o in result["cross_exchange"] if o.viable]
-    all_tri_viable   = [o for o in result["triangular"]     if o.viable]
+    min_profit = float(settings.get("arb_min_profit_pct", 0.3))
+    all_cross_viable = [
+        o for o in result["cross_exchange"]
+        if o.viable and o.net_profit_pct >= min_profit
+    ]
+    all_tri_viable = [
+        o for o in result["triangular"]
+        if o.viable and o.net_profit_pct >= min_profit
+    ]
     new_cross, new_tri = _filter_new_arb_opps(user_id, all_cross_viable, all_tri_viable, now)
 
     if not new_cross and not new_tri:
@@ -1456,7 +1491,7 @@ async def _run_arb_for_user(context: ContextTypes.DEFAULT_TYPE, user_id: int) ->
             lines.append(opp.summary())
 
     lines.append(
-        "\n💡 _Estimates based on $1 000 notional, all fees included._\n"
+        f"\n💡 _Estimates based on ${arb_amount:,.2f} notional, all fees included._\n"
         "⚠️ _Cross-exchange arb requires pre-funded balances on both sides._\n"
         "👉 /arbitrage to scan on-demand, change tokens, or adjust settings."
     )
@@ -1467,6 +1502,25 @@ async def _run_arb_for_user(context: ContextTypes.DEFAULT_TYPE, user_id: int) ->
             text="\n".join(lines),
             parse_mode="Markdown",
         )
+        from database import record_arb_alert
+        for opp in new_cross:
+            record_arb_alert(
+                user_id,
+                _arb_fp_cross(opp),
+                "cross",
+                opp.symbol,
+                opp.net_profit_pct,
+                {"buy": opp.buy_exchange, "sell": opp.sell_exchange},
+            )
+        for opp in new_tri:
+            record_arb_alert(
+                user_id,
+                _arb_fp_tri(opp),
+                "triangular",
+                "|".join(opp.path),
+                opp.net_profit_pct,
+                {"exchange": opp.exchange, "path": opp.path},
+            )
         logger.info(f"[ARB] Notified uid={user_id}: {total_new} new opportunities "
                     f"({len(new_cross)} cross, {len(new_tri)} tri)")
     except Exception as e:

@@ -2169,12 +2169,306 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.HTML
         )
 
+    elif data == "arb_toggle_kill":
+        s = get_settings(uid)
+        new = 0 if bool(s.get("arb_kill_switch", 0)) else 1
+        update_setting(uid, "arb_kill_switch", new)
+        await query.message.reply_text(
+            "🛑 <b>Arbitrage kill switch ON</b> — new executions are blocked."
+            if new else
+            "✅ <b>Arbitrage kill switch OFF</b>",
+            parse_mode="HTML",
+        )
+
+    elif data == "arb_toggle_paper":
+        s = get_settings(uid)
+        if bool(s.get("arb_paper_mode", 1)):
+            if not bool(s.get("arb_live_confirmed", 0)):
+                update_setting(uid, "arb_live_confirmed", 1)
+                await query.message.reply_text(
+                    "⚠️ <b>Live arbitrage enabled.</b> Real spot orders can be placed only after "
+                    "you select an opportunity and confirm execution. Paper-mode history remains available.",
+                    parse_mode="HTML",
+                )
+            update_setting(uid, "arb_paper_mode", 0)
+        else:
+            update_setting(uid, "arb_paper_mode", 1)
+            update_setting(uid, "arb_live_confirmed", 0)
+            await query.message.reply_text(
+                "🧪 <b>Arbitrage paper mode ON.</b> Opportunity scans remain live, "
+                "but execution results are simulated.",
+                parse_mode="HTML",
+            )
+
+    elif data == "arb_set_amount":
+        PENDING_INPUT[uid] = {"field": "arb_trade_amount_usdt"}
+        await query.message.reply_text(
+            "💵 Enter the arbitrage notional in USDT (for example <code>1000</code>). "
+            "The value must also be within your maximum notional.",
+            parse_mode="HTML",
+        )
+
+    elif data == "arb_set_limits":
+        PENDING_INPUT[uid] = {"field": "arb_min_profit_pct"}
+        await query.message.reply_text(
+            "📈 Enter the minimum net profit percentage (for example <code>0.3</code>). "
+            "Then you will be prompted for maximum slippage.",
+            parse_mode="HTML",
+        )
+
+    elif data == "arb_set_max_notional":
+        PENDING_INPUT[uid] = {"field": "arb_max_notional_usdt"}
+        await query.message.reply_text(
+            "💰 Enter maximum arbitrage notional in USDT.",
+            parse_mode="HTML",
+        )
+
+    elif data == "arb_set_daily_loss":
+        PENDING_INPUT[uid] = {"field": "arb_daily_loss_limit_usdt"}
+        await query.message.reply_text(
+            "📉 Enter daily arbitrage loss limit in USDT. Enter <code>0</code> to disable.",
+            parse_mode="HTML",
+        )
+
+    elif data == "arb_set_max_concurrent":
+        PENDING_INPUT[uid] = {"field": "arb_max_concurrent"}
+        await query.message.reply_text(
+            "🔢 Enter maximum concurrent arbitrage executions (1–50).",
+            parse_mode="HTML",
+        )
+
+    elif data == "arb_history":
+        from database import get_arb_executions
+        rows = get_arb_executions(uid, 10)
+        if not rows:
+            await query.message.reply_text("📜 No arbitrage execution history yet.")
+            return
+        lines = ["📜 <b>Recent Arbitrage Executions</b>\n"]
+        for row in rows:
+            lines.append(
+                f"{row['status'].upper()} · {row['strategy']} · <code>{row.get('symbol') or '-'}</code>\n"
+                f"  Est. <code>${float(row.get('estimated_profit_usdt') or 0):.4f}</code> · "
+                f"Actual <code>${float(row.get('actual_profit_usdt') or 0):.4f}</code>"
+            )
+        await query.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+    elif data == "arb_inventory":
+        from database import get_stored_exchanges, get_exchange_creds
+        lines = ["💼 <b>Arbitrage Inventory</b>\n"]
+        for ex_id in get_stored_exchanges(uid):
+            try:
+                creds = get_exchange_creds(uid, ex_id)
+                ex = get_exchange(ex_id, creds["api_key"], creds["api_secret"], creds.get("api_pass", ""))
+                balance = await asyncio.to_thread(ex.fetch_balance)
+                totals = []
+                for asset in ("USDT", "BTC", "ETH", "SOL"):
+                    free = float((balance.get(asset) or {}).get("free") or 0)
+                    if free > 0:
+                        totals.append(f"{asset}: <code>{free:.8f}</code>")
+                lines.append(f"<b>{ex_id.upper()}</b> — " + (", ".join(totals) or "no tracked balance"))
+                from database import record_arb_inventory
+                record_arb_inventory(uid, ex_id, balance)
+            except Exception as exc:
+                lines.append(f"<b>{ex_id.upper()}</b> — unavailable: <code>{exc}</code>")
+        await query.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+    elif data == "arb_transfers":
+        from database import get_arb_transfers
+        rows = get_arb_transfers(uid, 10)
+        if not rows:
+            await query.message.reply_text(
+                "🔄 No transfer records yet. Cross-exchange arbitrage requires prefunded balances "
+                "or a separately verified transfer."
+            )
+        else:
+            lines = ["🔄 <b>Arbitrage Transfers</b>\n"]
+            for row in rows:
+                lines.append(
+                    f"{row['status'].upper()} · {row['asset']} · "
+                    f"{row['source_exchange']} → {row['destination_exchange']} · "
+                    f"<code>{float(row['amount']):.8f}</code>"
+                )
+            await query.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+        keyboard = [[
+            InlineKeyboardButton("➕ Record Transfer", callback_data="arb_record_transfer")
+        ]]
+        await query.message.reply_text(
+            "Use this to track manually verified transfers.",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+        )
+
+    elif data == "arb_record_transfer":
+        PENDING_INPUT[uid] = {"field": "arb_transfer_record"}
+        await query.message.reply_text(
+            "🔄 Enter transfer details as:\n"
+            "<code>ASSET,NETWORK,SOURCE_EXCHANGE,DESTINATION_EXCHANGE,AMOUNT</code>\n\n"
+            "Example: <code>BTC,Bitcoin,Bybit,Binance,0.01</code>",
+            parse_mode="HTML",
+        )
+
     elif data == "arb_scan_now":
         if not is_admin(uid) and not has_active_access(uid):
             await query.answer("🔒 Subscription required.", show_alert=True)
             return
         wait_msg = await query.message.reply_text("🔍 Scanning for arbitrage opportunities…")
         await _arb_run_scan(update, context, edit_msg=wait_msg)
+
+    elif data.startswith("arb_exec_cross_") or data.startswith("arb_exec_tri_"):
+        strategy = "cross" if data.startswith("arb_exec_cross_") else "tri"
+        cache = context.bot_data.setdefault("arb_opportunities", {}).get(uid, {})
+        opportunities = cache.get(strategy, [])
+        if not opportunities:
+            await query.message.reply_text(
+                "⚠️ This scan result expired. Run a new arbitrage scan."
+            )
+            return
+        opp = opportunities[0]
+        s = get_settings(uid)
+        if bool(s.get("arb_kill_switch", 0)):
+            await query.message.reply_text("🛑 Arbitrage kill switch is ON.")
+            return
+        if bool(s.get("arb_paper_mode", 1)):
+            from arbitrage import (
+                execute_paper_cross_exchange,
+                execute_paper_triangular,
+            )
+            result = (
+                execute_paper_cross_exchange(opp)
+                if strategy == "cross"
+                else execute_paper_triangular(opp)
+            )
+            from database import record_arb_execution
+            record_arb_execution(
+                uid, strategy, getattr(opp, "symbol", getattr(opp, "exchange", "")),
+                "paper", "completed",
+                result.get("estimated_profit_usdt", 0),
+                result.get("actual_profit_usdt", 0),
+                result,
+            )
+            await query.message.reply_text(
+                f"🧪 <b>Paper arbitrage execution completed</b>\n"
+                f"Estimated PnL: <code>${result.get('actual_profit_usdt', 0):.4f}</code>\n"
+                f"No real order was placed.",
+                parse_mode="HTML",
+            )
+            return
+        if not bool(s.get("arb_live_confirmed", 0)):
+            await query.message.reply_text(
+                "⚠️ Live arbitrage is not confirmed. Enable live mode from /arbitrage "
+                "and complete the confirmation."
+            )
+            return
+        if float(s.get("arb_trade_amount_usdt", 1000)) > float(s.get("arb_max_notional_usdt", 1000)):
+            await query.message.reply_text("🛑 Arbitrage notional exceeds the configured maximum.")
+            return
+        from database import get_arb_executions
+        active_count = sum(
+            1 for row in get_arb_executions(uid, 100)
+            if row.get("status") in {"executing", "pending"}
+        )
+        if active_count >= int(s.get("arb_max_concurrent", 1)):
+            await query.message.reply_text(
+                "🛑 Maximum concurrent arbitrage executions reached."
+            )
+            return
+        if float(s.get("arb_daily_loss_limit_usdt", 0)) > 0:
+            history = get_arb_executions(uid, 100)
+            from datetime import datetime
+            today = datetime.utcnow().date().isoformat()
+            daily_loss = sum(
+                max(0.0, -float(row.get("actual_profit_usdt") or 0))
+                for row in history
+                if str(row.get("created_at") or "")[:10] == today
+            )
+            if daily_loss >= float(s["arb_daily_loss_limit_usdt"]):
+                await query.message.reply_text(
+                    "🛑 Arbitrage daily loss limit reached. No live execution allowed."
+                )
+                return
+        confirm_key = f"arb_exec_confirm_{strategy}"
+        context.bot_data.setdefault("arb_confirmations", {})[uid] = opp
+        keyboard = [[
+            InlineKeyboardButton("✅ Confirm Live Execution", callback_data=confirm_key),
+            InlineKeyboardButton("Cancel", callback_data="arb_exec_cancel"),
+        ]]
+        await query.message.reply_text(
+            "⚠️ <b>Confirm live arbitrage execution?</b>\n\n"
+            f"Strategy: <code>{strategy}</code>\n"
+            f"Estimated net: <code>${getattr(opp, 'net_profit_usdt', 0):.4f}</code>\n"
+            "Live execution rechecks prices and balances. Cross-exchange orders can be "
+            "partially filled and transfers remain a separate risk.",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode="HTML",
+        )
+
+    elif data in {"arb_exec_confirm_cross", "arb_exec_confirm_tri"}:
+        strategy = "cross" if data.endswith("cross") else "tri"
+        opp = context.bot_data.setdefault("arb_confirmations", {}).pop(uid, None)
+        s = get_settings(uid)
+        if opp is None:
+            await query.message.reply_text("⚠️ Confirmation expired. Run a new scan.")
+            return
+        if bool(s.get("arb_kill_switch", 0)):
+            await query.message.reply_text("🛑 Arbitrage kill switch is ON.")
+            return
+        from database import record_arb_execution, update_arb_execution
+        execution_id = record_arb_execution(
+            uid, strategy, getattr(opp, "symbol", getattr(opp, "exchange", "")),
+            "live", "executing", getattr(opp, "net_profit_usdt", 0),
+            details={"strategy": strategy},
+        )
+        try:
+            if strategy == "cross":
+                buy_ex = get_exchange(
+                    opp.buy_exchange,
+                    get_exchange_creds(uid, opp.buy_exchange)["api_key"],
+                    get_exchange_creds(uid, opp.buy_exchange)["api_secret"],
+                    get_exchange_creds(uid, opp.buy_exchange).get("api_pass", ""),
+                )
+                sell_ex = get_exchange(
+                    opp.sell_exchange,
+                    get_exchange_creds(uid, opp.sell_exchange)["api_key"],
+                    get_exchange_creds(uid, opp.sell_exchange)["api_secret"],
+                    get_exchange_creds(uid, opp.sell_exchange).get("api_pass", ""),
+                )
+                from arbitrage import execute_cross_exchange_arb
+                result = await asyncio.to_thread(
+                    execute_cross_exchange_arb, opp, buy_ex, sell_ex
+                )
+            else:
+                ex_id = opp.exchange
+                creds = get_exchange_creds(uid, ex_id)
+                ex = get_exchange(ex_id, creds["api_key"], creds["api_secret"], creds.get("api_pass", ""))
+                from arbitrage import execute_triangular_arb
+                result = await asyncio.to_thread(
+                    execute_triangular_arb, opp, ex, opp.start_usdt
+                )
+            if result.get("error"):
+                update_arb_execution(
+                    execution_id, "failed", details={"error": result["error"], "result": result}
+                )
+                await query.message.reply_text(
+                    f"❌ <b>Arbitrage execution failed</b>\n\n<code>{result['error']}</code>",
+                    parse_mode="HTML",
+                )
+            else:
+                actual = result.get("actual_profit_usdt", result.get("estimated_profit_usdt", 0))
+                update_arb_execution(
+                    execution_id, "completed", actual, {"result": result}
+                )
+                await query.message.reply_text(
+                    f"✅ <b>Arbitrage execution completed</b>\n"
+                    f"Estimated PnL: <code>${float(actual):.4f}</code>",
+                    parse_mode="HTML",
+                )
+        except Exception as exc:
+            update_arb_execution(execution_id, "failed", details={"error": str(exc)})
+            await query.message.reply_text(f"❌ Arbitrage execution error: <code>{exc}</code>", parse_mode="HTML")
+
+    elif data == "arb_exec_cancel":
+        context.bot_data.setdefault("arb_confirmations", {}).pop(uid, None)
+        await query.message.reply_text("Arbitrage execution cancelled.")
 
     elif data == "arb_sym_picker":
         if not is_admin(uid) and not has_active_access(uid):
@@ -2924,7 +3218,118 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     field = pi["field"]
 
-    if field == "risk_pct_per_trade":
+    if field == "arb_transfer_record":
+        try:
+            parts = [part.strip() for part in text.split(",")]
+            if len(parts) != 5:
+                raise ValueError
+            asset, network, source, destination, amount_text = parts
+            amount = float(amount_text)
+            if not asset or not source or not destination or amount <= 0:
+                raise ValueError
+            from database import record_arb_transfer
+            record_arb_transfer(uid, asset, network, source, destination, amount)
+            del PENDING_INPUT[uid]
+            await update.effective_message.reply_text(
+                "✅ Transfer record saved as pending. Update it when exchange status is known.",
+                parse_mode="HTML",
+            )
+        except ValueError:
+            await update.effective_message.reply_text(
+                "❌ Use: <code>ASSET,NETWORK,SOURCE,DESTINATION,AMOUNT</code>",
+                parse_mode="HTML",
+            )
+
+    elif field == "arb_trade_amount_usdt":
+        try:
+            val = float(text.replace(",", "").strip())
+            s = get_settings(uid)
+            if val < 1 or val > float(s.get("arb_max_notional_usdt", 1000)):
+                raise ValueError
+            update_setting(uid, "arb_trade_amount_usdt", val)
+            del PENDING_INPUT[uid]
+            await update.effective_message.reply_text(
+                f"✅ Arbitrage notional set to <code>${val:,.2f}</code>.",
+                parse_mode="HTML",
+            )
+        except ValueError:
+            await update.effective_message.reply_text(
+                "❌ Enter a valid positive amount within the configured maximum notional."
+            )
+
+    elif field == "arb_min_profit_pct":
+        try:
+            val = float(text.replace(",", "").strip())
+            if not 0 <= val <= 100:
+                raise ValueError
+            update_setting(uid, "arb_min_profit_pct", val)
+            PENDING_INPUT[uid] = {"field": "arb_max_slippage_pct"}
+            await update.effective_message.reply_text(
+                f"✅ Minimum arbitrage profit set to <code>{val:.3f}%</code>.\n"
+                "Now enter maximum slippage percentage.",
+                parse_mode="HTML",
+            )
+        except ValueError:
+            await update.effective_message.reply_text("❌ Enter a valid percentage.")
+
+    elif field == "arb_max_slippage_pct":
+        try:
+            val = float(text.replace(",", "").strip())
+            if not 0 <= val <= 100:
+                raise ValueError
+            update_setting(uid, "arb_max_slippage_pct", val)
+            del PENDING_INPUT[uid]
+            await update.effective_message.reply_text(
+                f"✅ Maximum arbitrage slippage set to <code>{val:.3f}%</code>.",
+                parse_mode="HTML",
+            )
+        except ValueError:
+            await update.effective_message.reply_text("❌ Enter a valid percentage.")
+
+    elif field == "arb_max_notional_usdt":
+        try:
+            val = float(text.replace(",", "").strip())
+            if val < 0:
+                raise ValueError
+            update_setting(uid, "arb_max_notional_usdt", val)
+            del PENDING_INPUT[uid]
+            await update.effective_message.reply_text(
+                f"✅ Maximum arbitrage notional set to <code>${val:,.2f}</code>.",
+                parse_mode="HTML",
+            )
+        except ValueError:
+            await update.effective_message.reply_text("❌ Enter a valid non-negative amount.")
+
+    elif field == "arb_daily_loss_limit_usdt":
+        try:
+            val = float(text.replace(",", "").strip())
+            if val < 0:
+                raise ValueError
+            update_setting(uid, "arb_daily_loss_limit_usdt", val)
+            del PENDING_INPUT[uid]
+            await update.effective_message.reply_text(
+                f"✅ Daily arbitrage loss limit set to <code>${val:,.2f}</code>. "
+                f"{'Disabled.' if val == 0 else ''}",
+                parse_mode="HTML",
+            )
+        except ValueError:
+            await update.effective_message.reply_text("❌ Enter a valid non-negative amount.")
+
+    elif field == "arb_max_concurrent":
+        try:
+            val = int(text.strip())
+            if not 1 <= val <= 50:
+                raise ValueError
+            update_setting(uid, "arb_max_concurrent", val)
+            del PENDING_INPUT[uid]
+            await update.effective_message.reply_text(
+                f"✅ Maximum concurrent arbitrage executions set to <code>{val}</code>.",
+                parse_mode="HTML",
+            )
+        except ValueError:
+            await update.effective_message.reply_text("❌ Enter a whole number from 1 to 50.")
+
+    elif field == "risk_pct_per_trade":
         try:
             val = float(text.replace(",", "").strip())
             if not 0 <= val <= 100:
@@ -3630,6 +4035,22 @@ async def arbitrage_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )],
         [InlineKeyboardButton("🪙 Choose Tokens to Scan", callback_data="arb_sym_picker")],
         [InlineKeyboardButton("🔍 Scan Now",              callback_data="arb_scan_now")],
+        [InlineKeyboardButton(
+            f"{'🧪 Paper Mode' if bool(s.get('arb_paper_mode', 1)) else '⚠️ Live Mode'}",
+            callback_data="arb_toggle_paper"
+        ),
+         InlineKeyboardButton(
+             f"🛑 Arb Kill Switch {'ON' if bool(s.get('arb_kill_switch', 0)) else 'OFF'}",
+             callback_data="arb_toggle_kill"
+         )],
+        [InlineKeyboardButton("💵 Arb Amount", callback_data="arb_set_amount"),
+         InlineKeyboardButton("📈 Profit / Slippage", callback_data="arb_set_limits")],
+        [InlineKeyboardButton("💰 Max Notional", callback_data="arb_set_max_notional"),
+         InlineKeyboardButton("📉 Daily Loss", callback_data="arb_set_daily_loss")],
+        [InlineKeyboardButton("🔢 Max Concurrent", callback_data="arb_set_max_concurrent")],
+        [InlineKeyboardButton("📜 Arb History", callback_data="arb_history"),
+         InlineKeyboardButton("💼 Inventory", callback_data="arb_inventory")],
+        [InlineKeyboardButton("🔄 Transfers", callback_data="arb_transfers")],
     ]
 
     status_icon = "🟢 ACTIVE" if arb_enabled else "🔴 DISABLED"
@@ -3638,7 +4059,12 @@ async def arbitrage_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Status:       `{status_icon}`\n"
         f"Auto-alerts:  `{'ON' if arb_alerts else 'OFF'}`\n"
         f"Tokens:       `{sym_display}`\n"
-        f"Min profit:   `{MIN_PROFIT_PCT}%` (after all fees)\n\n"
+        f"Mode:         `{'PAPER' if bool(s.get('arb_paper_mode', 1)) else 'LIVE'}`\n"
+        f"Amount:       `${float(s.get('arb_trade_amount_usdt', 1000)):,.2f}`\n"
+        f"Min profit:   `{float(s.get('arb_min_profit_pct', MIN_PROFIT_PCT)):.3f}%`\n"
+        f"Max slippage: `{float(s.get('arb_max_slippage_pct', 0.25)):.3f}%`\n"
+        f"Max notional: `${float(s.get('arb_max_notional_usdt', 1000)):,.2f}`\n"
+        f"Daily loss limit: `${float(s.get('arb_daily_loss_limit_usdt', 0)):,.2f}`\n\n"
         f"📊 *Cross-Exchange* — buy low on one exchange, sell high on another\n"
         f"🔺 *Triangular* — exploit mispricing across 3 pairs on one exchange\n\n"
         f"Tap a button to configure or scan:",
@@ -3707,9 +4133,14 @@ async def _arb_run_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, edit
             return
 
         chosen  = _get_arb_symbols(uid)
+        arb_amount = float(s.get("arb_trade_amount_usdt", 1000.0))
         result  = await _asyncio.to_thread(
-            run_arbitrage_scan, exchanges_pool, 1_000.0, chosen
+            run_arbitrage_scan, exchanges_pool, arb_amount, chosen
         )
+        context.bot_data.setdefault("arb_opportunities", {})[uid] = {
+            "cross": list(result.get("cross_exchange", [])),
+            "triangular": list(result.get("triangular", [])),
+        }
 
         cross_viable = [o for o in result["cross_exchange"] if o.viable]
         tri_viable   = [o for o in result["triangular"]     if o.viable]
@@ -3808,7 +4239,7 @@ async def _arb_run_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, edit
                 )
         lines.append(
             "⚠️ _Cross-exchange arb requires pre-funded balances on both sides._\n"
-            "⚠️ _Prices change in ms — verify live before executing manually._"
+            "⚠️ _Prices change in ms — execution rechecks live prices, depth, and balances._"
         )
         if failed:
             _failed_str = ", ".join(failed)
@@ -3824,6 +4255,20 @@ async def _arb_run_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, edit
             [InlineKeyboardButton("🔄 Re-scan",          callback_data="arb_scan_now")],
             [InlineKeyboardButton("🪙 Change Tokens",    callback_data="arb_sym_picker")],
         ]
+        if cross_viable:
+            keyboard.insert(0, [
+                InlineKeyboardButton(
+                    "🧪 Execute Cross (Paper)" if bool(s.get("arb_paper_mode", 1)) else "⚡ Confirm Cross",
+                    callback_data="arb_exec_cross_0",
+                )
+            ])
+        if tri_viable:
+            keyboard.insert(0, [
+                InlineKeyboardButton(
+                    "🧪 Execute Tri (Paper)" if bool(s.get("arb_paper_mode", 1)) else "⚡ Confirm Tri",
+                    callback_data="arb_exec_tri_0",
+                )
+            ])
         await msg_target.edit_text(
             full_msg,
             parse_mode="Markdown",
