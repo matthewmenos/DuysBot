@@ -84,6 +84,11 @@ def get_exchange(exchange_id: str, api_key: str, api_secret: str, api_pass: str 
         # Bybit's currency metadata endpoint requires additional private API access.
         # Market responses already provide the currency codes used by this bot.
         exchange.has["fetchCurrencies"] = False
+    if exchange_id == "binance":
+        # Binance's `fetchCurrencies` can call the private capital/config/getall
+        # endpoint. Spot balance and market/trading operations do not need that
+        # endpoint, and requiring it makes otherwise valid read/trade keys fail.
+        exchange.has["fetchCurrencies"] = False
     return exchange
 
 

@@ -51,6 +51,11 @@ class FakeExchange:
         return {"id": "recovered-order"}
 
 
+def test_binance_does_not_require_private_currency_endpoint():
+    exchange = get_exchange("binance", "key", "secret")
+    assert exchange.has["fetchCurrencies"] is False
+
+
 def test_market_order_rejects_invalid_input_before_exchange_call():
     exchange = FakeExchange()
 
