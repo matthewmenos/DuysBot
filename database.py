@@ -2790,13 +2790,17 @@ def record_arb_alert(user_id: int, fingerprint: str, strategy: str, symbol: str,
 
 
 def has_recent_arb_alert(user_id: int, fingerprint: str, cooldown_seconds: int) -> bool:
+    cutoff = (
+        datetime.now(timezone.utc).replace(tzinfo=None)
+        - timedelta(seconds=max(1, int(cooldown_seconds)))
+    ).isoformat(sep=" ")
     with get_conn() as conn:
         row = conn.execute("""
             SELECT 1 FROM arb_alert_history
             WHERE user_id=? AND fingerprint=? AND
-                  created_at >= CURRENT_TIMESTAMP - (? * INTERVAL '1 second')
+                  created_at >= ?
             LIMIT 1
-        """, (int(user_id), str(fingerprint), int(cooldown_seconds))).fetchone()
+        """, (int(user_id), str(fingerprint), cutoff)).fetchone()
     return bool(row)
 
 

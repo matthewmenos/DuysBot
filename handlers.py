@@ -2183,14 +2183,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "arb_toggle_paper":
         s = get_settings(uid)
         if bool(s.get("arb_paper_mode", 1)):
-            if not bool(s.get("arb_live_confirmed", 0)):
-                update_setting(uid, "arb_live_confirmed", 1)
-                await query.message.reply_text(
-                    "⚠️ <b>Live arbitrage enabled.</b> Real spot orders can be placed only after "
-                    "you select an opportunity and confirm execution. Paper-mode history remains available.",
-                    parse_mode="HTML",
-                )
-            update_setting(uid, "arb_paper_mode", 0)
+            keyboard = [[
+                InlineKeyboardButton("⚠️ Confirm Live Arbitrage", callback_data="arb_confirm_live"),
+                InlineKeyboardButton("Cancel", callback_data="arb_cancel_live"),
+            ]]
+            await query.message.reply_text(
+                "⚠️ <b>Enable live arbitrage?</b>\n\n"
+                "Live execution can place real spot orders and is separate from normal bot trading. "
+                "Cross-exchange arbitrage can leave one leg filled and require manual reconciliation "
+                "or a transfer. Confirm only after reviewing your limits and exchange balances.",
+                reply_markup=InlineKeyboardMarkup(keyboard),
+                parse_mode="HTML",
+            )
         else:
             update_setting(uid, "arb_paper_mode", 1)
             update_setting(uid, "arb_live_confirmed", 0)
@@ -2199,6 +2203,22 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "but execution results are simulated.",
                 parse_mode="HTML",
             )
+
+    elif data == "arb_confirm_live":
+        s = get_settings(uid)
+        if not bool(s.get("arb_paper_mode", 1)):
+            await query.message.reply_text("Live arbitrage is already enabled.")
+            return
+        update_setting(uid, "arb_live_confirmed", 1)
+        update_setting(uid, "arb_paper_mode", 0)
+        await query.message.reply_text(
+            "⚠️ <b>Live arbitrage enabled.</b> Real orders can be placed only after "
+            "you select an opportunity and confirm execution.",
+            parse_mode="HTML",
+        )
+
+    elif data == "arb_cancel_live":
+        await query.message.reply_text("Live arbitrage was not enabled. Paper mode remains on.")
 
     elif data == "arb_set_amount":
         PENDING_INPUT[uid] = {"field": "arb_trade_amount_usdt"}
@@ -2253,7 +2273,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text("\n".join(lines), parse_mode="HTML")
 
     elif data == "arb_inventory":
-        from database import get_stored_exchanges, get_exchange_creds
         lines = ["💼 <b>Arbitrage Inventory</b>\n"]
         for ex_id in get_stored_exchanges(uid):
             try:

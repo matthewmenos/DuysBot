@@ -1,4 +1,5 @@
 import arbitrage
+import database
 
 
 class FakeExchange:
@@ -99,3 +100,54 @@ def test_paper_cross_execution_does_not_place_real_orders():
     assert result["mode"] == "paper"
     assert result["error"] is None
     assert result["actual_profit_usdt"] == 0.8
+
+
+def test_recent_arbitrage_alert_uses_portable_timestamp(monkeypatch):
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE arb_alert_history (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER,
+            fingerprint TEXT,
+            strategy TEXT,
+            symbol TEXT,
+            net_profit_pct REAL,
+            details TEXT,
+            created_at TEXT
+        );
+    """)
+    conn.execute("""
+        INSERT INTO arb_alert_history (
+            user_id, fingerprint, strategy, symbol, created_at
+        ) VALUES (?, ?, 'cross', 'BTC/USDT', CURRENT_TIMESTAMP)
+    """, (7, "X:binance>bybit:BTC/USDT"))
+    conn.commit()
+    monkeypatch.setattr(database, "get_conn", lambda: conn)
+
+    assert database.has_recent_arb_alert(
+        7, "X:binance>bybit:BTC/USDT", 600
+    )
+
+
+def test_callback_does_not_import_exchange_lookup_locally():
+    import ast
+    from pathlib import Path
+
+    source = Path("handlers.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    callback = next(
+        node for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == "handle_callback"
+    )
+    imports = [
+        alias.name
+        for node in ast.walk(callback)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    ]
+
+    assert "get_stored_exchanges" not in imports
